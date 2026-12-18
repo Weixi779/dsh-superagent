@@ -1,5 +1,5 @@
-import { F as Thread, U as Trigger } from "./intake-BntR4bhz.js";
-import { g as Tally, h as SourceRegistry, n as SourceContext, t as SourceKind } from "./kind-CC2z1Ko1.js";
+import { F as Thread, U as Trigger, dt as Shiori } from "./intake-PihCnuU5.js";
+import { g as Tally, h as SourceRegistry, n as SourceContext, t as SourceKind } from "./kind-Aaq2d0QC.js";
 import { Context } from "@deepseek-ai/cordis";
 import { z } from "zod";
 //#region src/sources/feishu-read.d.ts
@@ -9,6 +9,7 @@ interface FeishuRef {
   chatId: string;
   messageId: string;
   at?: string;
+  mentionBy?: string;
 }
 //#endregion
 //#region src/sources/feishu-trigger.d.ts
@@ -35,6 +36,7 @@ declare const EventSchema: z.ZodObject<{
   }, z.core.$strip>>>;
   root_id: z.ZodOptional<z.ZodString>;
   parent_id: z.ZodOptional<z.ZodString>;
+  reply_to: z.ZodOptional<z.ZodString>;
   thread_id: z.ZodOptional<z.ZodString>;
   message_app_link: z.ZodOptional<z.ZodURL>;
 }, z.core.$strip>;
@@ -52,7 +54,7 @@ declare const withMentionNames: (text: string, mentions: {
  */
 declare function feishuTime(value: string): string;
 /** Converts a normalized Feishu event into a Trigger, returning undefined for messages sent by the bot itself. */
-declare function feishuTrigger(input: unknown, botId: string, botAppId: string): Trigger | undefined;
+declare function feishuTrigger(input: unknown, botId: string, botAppId: string, personal?: Shiori): Trigger | undefined;
 declare function feishuRef(trigger: Trigger): FeishuRef | undefined;
 /** A message from the history API; a deleted message may have no body/content. */
 declare const HistoricalMessageSchema: z.ZodObject<{
