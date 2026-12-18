@@ -1,4 +1,4 @@
-/** Resolves and seeds per-role default models on newly created sessions without mutating the global DSH default. */
+/** Resolves and applies per-role models to new and resumed sessions without mutating the global DSH default. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -11,34 +11,40 @@ export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<
   return { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
 }
 
-/** Seed a role's configured model onto a brand-new session before its first request, leaving later manual or durable selections intact. */
+/** DSH 0.3 projects a durable selection onto the next step, including resumed sessions. */
 export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null): Promise<void> {
   if (!model) return
-  if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
-  const selected = await resolveRoleModel(ctx, model)
-  // Avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
-  agent.session.append('model/selection', selected)
-  let initial = true
-  let assembled: ModelSelection | undefined
-  agent.ctx.effect(() => {
-    const disposers = [
-      agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-        const selection = initial ? selected : undefined
-        const result = await next()
-        assembled = selection
-        return selection ? { ...result, variables: { ...result.variables, provider: selection.provider, model: selection.model } } : result
-      }, { prepend: true }),
-      agent.ctx.on('agent/request', async (_payload, next) => {
-        const result = await next()
-        if (!assembled) return result
-        const { reasoningEffort: _inherited, ...rest } = result
-        return { ...rest, ...assembled }
-      }, { prepend: true }),
-      ctx.on('session/event', (session, event) => {
-        if (session === agent.session && (event.type === 'request/header' || event.type === 'model/selection')) initial = false
-      }),
-    ]
-    return () => disposers.forEach(dispose => dispose())
-  })
+  const current = agent.model.current()
+  if (current?.provider === model.provider && current.model === model.model && current.reasoningEffort === model.reasoningEffort) return
+  agent.model.select(await resolveRoleModel(ctx, model))
   await ctx.sessionPersistence.flush()
+}
+
+type CatalogItem = { id: string; name: string; reasoning?: { efforts: readonly { id: string; name: string }[] } }
+export interface ModelCatalog {
+  default?: RoleModel
+  groups: { id: string; name: string; models: CatalogItem[] }[]
+  failures: { id: string; name: string; error: string }[]
+}
+
+/** Keep healthy providers visible if a separate adapter cannot load its catalog. */
+export async function roleCatalog(ctx: Context, roles: readonly (RoleModel | null)[]): Promise<ModelCatalog> {
+  const defaults = ctx.get('agentDefaultModel') as { currentSelection(): RoleModel } | undefined
+  const result: ModelCatalog = { default: defaults?.currentSelection(), groups: [], failures: [] }
+  const providers = ctx.llm.listProviders()
+  const catalogs = await Promise.allSettled(providers.map(async provider => {
+    const models = await ctx.llm.listModels(provider.id)
+    // Only query detailed capabilities for configured routes, which may need a network round trip.
+    const items = await Promise.all(models.map(async model => {
+      if (!roles.some(role => role?.provider === provider.id && role.model === model.id)) return model
+      const info = await ctx.llm.resolveModelInfo(provider.id, model.id).catch(() => undefined)
+      return info?.reasoning ? { ...model, reasoning: info.reasoning } : model
+    }))
+    return { ...provider, models: items }
+  }))
+  catalogs.forEach((entry, i) => {
+    if (entry.status === 'fulfilled') result.groups.push(entry.value)
+    else result.failures.push({ ...providers[i]!, error: 'Provider catalog unavailable' })
+  })
+  return result
 }

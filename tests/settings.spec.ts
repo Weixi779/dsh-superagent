@@ -4,7 +4,7 @@ import { UserError } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { Setup } from '../src/app/setup.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
-import { startRuntime, type Host } from './fixtures/host.ts'
+import { feishu, startRuntime, type Host } from './fixtures/host.ts'
 
 let h: Host | undefined
 afterEach(async () => { await h?.stop(); h = undefined })
@@ -14,6 +14,24 @@ function deferred<T>() {
   return { promise, resolve }
 }
 const model = { provider: 'worker-provider', model: 'worker-model' }
+
+it('applies new role choices to loaded sessions without changing unrelated sessions', async () => {
+  h = await startRuntime()
+  const { sessionId } = await h.acceptedTicket(feishu('1', '@bot investigate'))
+  const { masterId, store, settings } = h.runtime
+  const bind = (id: string) => {
+    const select = vi.fn()
+    Object.assign(h!.agents.get(id)!, { model: { current: () => undefined, select } })
+    return select
+  }
+  const main = bind(masterId), worker = bind(sessionId)
+  await settings.save('eval', { ...store.settings().eval, model }, store.blockRevision('eval'), 'panel')
+  expect(main).toHaveBeenCalledWith(model)
+  expect(worker).not.toHaveBeenCalled()
+  await settings.save('executor', { ...store.settings().executor, model }, store.blockRevision('executor'), 'panel')
+  expect(worker).toHaveBeenCalledWith(model)
+  expect(main).toHaveBeenCalledOnce()
+})
 
 it('refuses a save of a block that another save changed during its model or account check, and saves nothing of it', async () => {
   h = await startRuntime()

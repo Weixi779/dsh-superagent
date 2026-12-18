@@ -7,7 +7,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
-import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
+import { mandateInstructions, ticketOfSession, workerSessionId } from '../executor/dsh.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
@@ -153,6 +153,15 @@ export class Sessions {
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
   }
+  /** Apply a saved role immediately to loaded sessions. Dormant sessions pick it up on delivery. */
+  async refreshRole(role: 'eval' | 'executor'): Promise<void> {
+    const { masterId, store } = this.host
+    const ids = role === 'eval' ? [masterId] : store.tickets.open().map(ticket => workerSessionId(ticket.id))
+    for (const id of ids) {
+      const agent = this.ctx.agents.get(id as SessionId)
+      if (agent) await initializeRoleModel(this.ctx, agent, store.settings()[role].model)
+    }
+  }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
   async holds(sessionId: string, requestId: string): Promise<boolean> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
@@ -163,6 +172,8 @@ export class Sessions {
     accepted?: () => void): Promise<void> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     if ('error' in result) throw result.error
+    const role = sessionId === this.host.masterId ? 'eval' : 'executor'
+    await initializeRoleModel(this.ctx, result.agent, this.host.store.settings()[role].model)
     await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted)
   }
   /** The id of the message `prompt` delivers under `requestId`, which DSH's inbox events name it by. */
