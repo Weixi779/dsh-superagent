@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { threadKey, type Thread, type Trigger } from '../core/index.ts'
-import { feishuChatLink } from './feishu-channel.ts'
+import { acknowledgeMention, feishuChatLink } from './feishu-channel.ts'
 import type { FeishuBot } from '../deployment.ts'
 import { validItems, type Tally } from '../infra/commands.ts'
 import { readFeishu, type FeishuRef } from './feishu-read.ts'
@@ -24,7 +24,10 @@ const bot = (ctx: SourceContext): FeishuBot => {
   return resolved
 }
 async function receive(ctx: SourceContext, trigger: Trigger): Promise<void> {
-  await ctx.receive(trigger)
+  const result = await ctx.receive(trigger)
+  if (result === 'stored' && ctx.deployment.shiori && trigger.addressed === 'mention') {
+    void acknowledgeMention(ctx.commands, String(trigger.meta.messageId))
+  }
   const chatId = String(trigger.meta.chatId ?? '')
   if (!chatId) return
   const name = ctx.state.get(KV.sources.labels(SOURCE))?.[chatId] ?? chatId
@@ -86,7 +89,7 @@ async function consume(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   stdout.on('line', (line: string) => {
     chain = chain.then(async () => {
       if (line.length > 1_048_576) throw new Error('Feishu event exceeds 1 MiB')
-      const trigger = feishuTrigger(JSON.parse(line), bot(ctx).botId, bot(ctx).appId)
+      const trigger = feishuTrigger(JSON.parse(line), bot(ctx).botId, bot(ctx).appId, ctx.deployment.shiori)
       // Events already read when the Source is disabled are dropped; the consumer stops shortly after.
       if (!trigger || !enabled(ctx)) return
       const chats = ctx.state.get(KV.feishu.chats) ?? {}
@@ -137,7 +140,8 @@ async function backfillLoop(ctx: SourceContext, signal: AbortSignal): Promise<vo
     }
     const seen = ctx.state.get(KV.feishu.chats) ?? {}
     const known = Object.entries(seen).filter(([, direct]) => direct && config.directMessages)
-    const chats = { ...Object.fromEntries(config.chats.map(chat => [chat.chatId, false])), ...Object.fromEntries(known) }
+    const groups = ctx.deployment.shiori ? [] : config.chats.map(chat => [chat.chatId, false] as const)
+    const chats = Object.fromEntries([...groups, ...known])
     const errors: string[] = []
     const tally = { skipped: 0 }
     for (const [chatId, direct] of Object.entries(chats)) {
@@ -165,6 +169,7 @@ async function backfillLoop(ctx: SourceContext, signal: AbortSignal): Promise<vo
  */
 export async function backfillChat(ctx: SourceContext, chatId: string, direct: boolean, since: string, until: string,
   signal: AbortSignal, tally: Tally = { skipped: 0 }): Promise<void> {
+  if (!direct && ctx.deployment.shiori) return
   const commands = ctx.commands.withSignal(signal)
   const topicsKey = KV.feishu.topics(chatId)
   const topics = { ...ctx.state.get(topicsKey) }
@@ -184,7 +189,7 @@ export async function backfillChat(ctx: SourceContext, chatId: string, direct: b
         if (message.deleted) continue
         const at = feishuTime(message.create_time)
         if (message.thread_id && !(Date.parse(topics[message.thread_id] ?? '') >= Date.parse(at))) topics[message.thread_id] = at
-        const trigger = feishuTrigger(historyEvent(message, chatId, direct), bot(ctx).botId, bot(ctx).appId)
+        const trigger = feishuTrigger(historyEvent(message, chatId, direct), bot(ctx).botId, bot(ctx).appId, ctx.deployment.shiori)
         if (trigger) await receive(ctx, trigger)
       }
       const stuck = result.has_more && (!result.page_token || pages.has(result.page_token))
@@ -221,6 +226,8 @@ export async function pollThreads(ctx: SourceContext, signal?: AbortSignal, tall
 async function pollThread(ctx: SourceContext, thread: Thread, signal?: AbortSignal, tally?: Tally): Promise<void> {
   const ref = threadRef(ctx, thread)
   if (!ref) throw new Error('Subscribed thread has no retained source message')
+  // Owner mentions arrive via live events. Only private conversations recover missed follow-ups.
+  if (ctx.deployment.shiori && ctx.state.get(KV.feishu.chats)?.[ref.chatId] !== true) return
   const config = enabled(ctx)
   // The Source was turned off; the next round polls again.
   if (!config) return
@@ -253,7 +260,7 @@ async function pollThread(ctx: SourceContext, thread: Thread, signal?: AbortSign
     const { botId, appId } = bot(ctx)
     for (const message of result.messages.filter(item => !known.has(item.message_id) && !item.deleted).reverse()) {
       if (signal?.aborted) return
-      const trigger = feishuTrigger(topicEvent(message, ref.chatId, direct, root), botId, appId)
+      const trigger = feishuTrigger(topicEvent(message, ref.chatId, direct, root), botId, appId, ctx.deployment.shiori)
       // Ignore messages older than the thread subscription on initial poll.
       if (!trigger || (!initialized && Date.parse(trigger.at) < since)) continue
       await receive(ctx, trigger)

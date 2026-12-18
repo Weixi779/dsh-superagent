@@ -1,4 +1,5 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
+import { readShiori, type Shiori } from './shiori.ts'
 import { LIMITS } from './limits.ts'
 import { accessSync, constants, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -23,6 +24,7 @@ export const Config = s.object({
 })
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
+  readonly shiori?: Shiori
   stateDir: string
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
@@ -39,7 +41,8 @@ export function machineOf(config: DeploymentConfig): Machine {
   const unknown = Object.keys(config).filter(key => !(key in (Config.dict ?? {})))
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
   const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
-  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
+  const shiori = readShiori(stateDir)
+  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs, ...shiori ? { shiori } : {} }
 }
 
 export const GithubAccountsSchema = z.object({
@@ -127,5 +130,8 @@ export async function resolveFeishuBot(machine: Machine, feishu: unknown, probe:
   // `--format json` unwraps only `data`, whereas this endpoint returns the payload under `bot`.
   const info = parsed(BotInfo, (await run('api', 'GET', '/open-apis/bot/v3/info', '--as', 'bot', '--format', 'ndjson')).split('\n')[0] ?? '')
   if (!info) return fail(new SetupError('feishuNoBot'))
+  if (machine.shiori && (status.appId !== machine.shiori.appId || info.bot.open_id !== machine.shiori.botId)) {
+    return fail(new Error('Bot identity does not match shiori.json'))
+  }
   return { cli, appId: status.appId, brand: status.brand, botId: info.bot.open_id, name: info.bot.app_name }
 }

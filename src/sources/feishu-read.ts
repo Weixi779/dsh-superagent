@@ -8,7 +8,7 @@ import { feishuRef, feishuTime, HistoricalMessageSchema, HistoryPageSchema, hist
 import type { ContextMessage, ThreadContext } from './kind.ts'
 
 /** Retained source message reference anchoring context reads; `at` is the timestamp around which `chatAround` queries. */
-export interface FeishuRef { triggerId: string; chatId: string; messageId: string; at?: string }
+export interface FeishuRef { triggerId: string; chatId: string; messageId: string; at?: string; mentionBy?: string }
 const messageId = z.string().regex(/^om_[a-zA-Z0-9_-]+$/)
 const sourceSchema = z.object({
   message_id: messageId, chat_id: z.string(), root_id: messageId.optional(), parent_id: messageId.optional(),
@@ -51,16 +51,45 @@ export function feishuResource(resource: string) {
   }
   return { triggerId: match[1]!, section: match[2]!, cursor: match[3] ? decodeURIComponent(match[3]) : undefined }
 }
+type Read = (args: string[]) => Promise<unknown>
+const ownerMessage = sourceSchema.extend({
+  sender: z.object({ id: z.string(), sender_type: z.literal('user') }),
+  mentions: z.array(z.object({ id: z.string() })),
+})
+/** Only the read methods in this module construct user CLI arguments. No command comes from model input. */
 async function sourceOf(commands: Commands, ref: FeishuRef) {
+  const personal = ref.mentionBy ? commands.deployment?.shiori : undefined
+  if (personal && (ref.mentionBy !== personal.ownerId || commands.deployment.feishu?.botId !== personal.botId
+    || commands.deployment.feishu.appId !== personal.appId)) throw new Error('Feishu owner or bot mismatch')
+  const read: Read = personal ? async args => {
+    const raw = await commands.run(personal.userCli, [...args, '--as', 'user', '--format', 'json'])
+    const result = z.object({ ok: z.literal(true), data: z.unknown() }).parse(JSON.parse(raw))
+    return result.data
+  } : args => commands.lark(args)
   const id = messageId.parse(ref.messageId)
   // Use the raw mget endpoint to read parent/root IDs without triggering CLI thread expansion.
   const params = JSON.stringify({ message_ids: [id] })
-  const listed = await commands.lark(['api', 'GET', '/open-apis/im/v1/messages/mget', '--params', params])
-  const sourceResult = z.object({ items: z.array(sourceSchema) }).parse(listed)
-  const source = sourceResult.items.find(message => message.message_id === id)
+  const listed = await read(['api', 'GET', '/open-apis/im/v1/messages/mget', '--params', params])
+  const records = z.object({ items: z.array(sourceSchema.passthrough()) }).parse(listed)
+  const source = records.items.find(message => message.message_id === id)
   if (!source || source.deleted) throw new Error('The source Feishu message is unavailable or deleted; retained trigger text is still readable')
   if (source.chat_id !== ref.chatId) throw new Error('Feishu source chat does not match the accepted trigger')
-  return source
+  if (personal) {
+    const anchor = ownerMessage.parse(source)
+    if (anchor.sender.id !== personal.ownerId || !anchor.mentions.some(m => m.id === personal.botId || m.id === personal.appId)) {
+      throw new Error('Expected an explicit bot mention from the owner')
+    }
+  }
+  return { source, read, personal }
+}
+
+async function singleMessage(read: Read, source: z.infer<typeof sourceSchema>, target: string): Promise<FeishuMessage> {
+  const response = await read(['im', '+messages-mget', '--message-ids', target, '--no-reactions'])
+  const message = z.object({ messages: z.array(messageSchema) }).parse(response).messages.find(item => item.message_id === target)
+  if (!message) throw new Error('The requested Feishu message is unavailable; do not infer its contents')
+  if (message.chat_id !== source.chat_id) throw new Error('Feishu returned a message outside the source chat')
+  if (message.thread_id && source.thread_id && message.thread_id !== source.thread_id) throw new Error('Feishu returned another topic')
+  return message
 }
 
 export interface FeishuPage<M> { status: string; thread_id?: string; messages: M[]; next_resource: string | null; skipped?: number }
@@ -71,17 +100,23 @@ export async function readFeishu(commands: Commands, ref: FeishuRef, resource: s
   const request = feishuResource(resource)
   if (request.triggerId !== ref.triggerId) throw new Error('A Feishu source trigger is required')
   if (request.section === 'around') throw new Error('The chat around a message is read with feishuRead')
-  const source = await sourceOf(commands, ref)
+  const { source, read, personal } = await sourceOf(commands, ref)
   if (request.section === 'thread') {
-    if (!source.thread_id) return { status: 'no_thread', messages: [], next_resource: null }
+    const rootId = source.root_id || source.message_id
+    if (!source.thread_id) return personal
+      ? { status: 'message_only', messages: [await singleMessage(read, source, rootId)], next_resource: null }
+      : { status: 'no_thread', messages: [], next_resource: null }
     const args = ['im', '+threads-messages-list', '--thread', source.thread_id, '--order', order, '--page-size', String(pageSize), '--no-reactions']
     if (request.cursor) args.push('--page-token', request.cursor)
-    const result = threadSchema.parse(await commands.lark(args))
+    const result = threadSchema.parse(await read(args))
     const tally = { skipped: 0 }
     const messages = validItems(messageSchema, result.messages, tally)
     const outside = messages.some(message => message.chat_id !== source.chat_id
       || (message.thread_id && message.thread_id !== source.thread_id))
     if (result.thread_id !== source.thread_id || outside) throw new Error('Feishu returned messages outside the source thread')
+    if (personal && !request.cursor && !messages.some(item => item.message_id === rootId)) {
+      messages.unshift(await singleMessage(read, source, rootId))
+    }
     if (result.has_more && (!result.page_token || result.page_token === request.cursor)) throw new Error('Feishu thread pagination did not advance; history is incomplete')
     return { status: 'available', thread_id: result.thread_id, messages, ...tally.skipped ? { skipped: tally.skipped } : {},
       next_resource: result.has_more ? `feishu/${ref.triggerId}/thread/${encodeURIComponent(result.page_token!)}` : null }
@@ -89,10 +124,7 @@ export async function readFeishu(commands: Commands, ref: FeishuRef, resource: s
   const target = request.section === 'root' ? source.root_id : request.section === 'parent' ? source.parent_id : source.message_id
   if (!target) return { status: `no_${request.section}`, message: null }
   // The CLI renders rich text and merged forwards; automatic thread replies are omitted in favor of explicit pages.
-  const result = z.object({ messages: z.array(messageSchema) }).parse(await commands.lark(['im', '+messages-mget', '--message-ids', target, '--no-reactions']))
-  const message = result.messages.find(message => message.message_id === target)
-  if (!message) throw new Error('The requested Feishu message is unavailable; do not infer its contents')
-  if (message.chat_id !== source.chat_id) throw new Error('Feishu returned a message outside the source chat')
+  const message = await singleMessage(read, source, target)
   return { status: message.deleted ? 'deleted' : 'available', message }
 }
 function isoTime(value: string): string {
@@ -138,6 +170,7 @@ export async function feishuRead(commands: Commands, ref: FeishuRef, resource: s
   const request = feishuResource(resource)
   if (request.section === 'around') {
     if (request.triggerId !== ref.triggerId) throw new Error('A Feishu source trigger is required')
+    if (ref.mentionBy && commands.deployment?.shiori) return { status: 'use_current_thread', messages: [], next_resource: null }
     await sourceOf(commands, ref)
     return chatAround(commands, ref, request.cursor)
   }
