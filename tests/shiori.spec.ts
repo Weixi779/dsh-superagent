@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { applyShioriSettings } from '../src/app/shiori-setup.ts'
+import { startRuntime, MEMBER } from './fixtures/host.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { readShiori } from '../src/shiori.ts'
 import { feishuRef, feishuTrigger } from '../src/sources/feishu-trigger.ts'
@@ -42,6 +44,28 @@ function fixture(source: Partial<typeof anchor> = anchor, messages = [{ ...root,
   const read = (part: string) => feishuRead(commands, ref, 'feishu/' + ref.triggerId + '/' + part, 20)
   return { commands, run, read }
 }
+
+it('refuses policy sync and applies personal settings idempotently without changing GitHub or the operator pause', async () => {
+  const { runtime, stop } = await startRuntime()
+  try {
+    const { store, prompts } = runtime
+    const config = { ...personal, ownerId: MEMBER, repositories: ['/work/client', '/work/server'] }
+    const original = store.settings()
+    await expect(applyShioriSettings(runtime, config)).rejects.toThrow('only the owner')
+    const feishu = original.sources.feishu!
+    store.saveSettings({ ...original, paused: true, policy: { ...original.policy, sources: {
+      ...original.policy.sources, feishu: { ...original.policy.sources.feishu!, syncChat: '' },
+    } }, sources: { ...original.sources, feishu: { ...feishu, config: { ...feishu.config, chats: [] } } } })
+    await applyShioriSettings(runtime, config)
+    const revision = prompts.current().revision
+    await applyShioriSettings(runtime, config)
+    expect(prompts.current().revision).toBe(revision)
+    expect(prompts.current().config.scope).toContain('/work/server')
+    expect(store.settings()).toMatchObject({ paused: true, eval: { timeoutSeconds: 300 }, sources: {
+      github: original.sources.github, feishu: { config: { directMessages: true, otherChats: 'mentions' } },
+    } })
+  } finally { await stop() }
+})
 
 it('opts in through validated local bindings and refuses malformed configuration', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shiori-'))

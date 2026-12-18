@@ -1,5 +1,9 @@
 # dsh-superagent
 
+**Shiori personal fork** · [Setup and upstream sync](docs/009-shiori.md)
+
+This branch adds opt-in owner-only Feishu mentions, OK reactions, scoped thread reads and role model updates for resumed sessions. Keep personal settings outside the repository. The `main` branch tracks [jwangkun/dsh-superagent](https://github.com/jwangkun/dsh-superagent).
+
 > **Research prototype for reference only, not an official DeepSeek product.** This code grew out of our team's day-to-day development work, with much of the engineering done by coding agents. Treat it as research code, not production-ready software. It may still contain bugs, and its coding style and engineering practices may be inconsistent. Review and adapt it before using it in your own environment.
 >
 > We have adapted it for publication, so it is not identical to our internal version or the implementation described in *Exploring Super-agent Design: Towards a More Autonomous Agent System*. Some designs discussed in the article are directions for future development and are not implemented in this prototype.
@@ -16,30 +20,22 @@ dsh-superagent is a DSH bundle: `dsh plugin` installs it into one profile, next 
 
 ### Requirements
 
-- [DeepSeek Harness](https://www.deepseek.com/en/harness/) 0.2.1-alpha.2 or later. The desktop app 0.2.1-rc.5 is known to work.
+- [DeepSeek Harness](https://www.deepseek.com/en/harness/) 0.3.0-rc.4 for this branch.
 - `gh` 2.48 or later and `git` 2.32 or later on `PATH`: the GitHub Source calls `gh`, and ticket checkouts use `git`.
 - Optional, only for the Feishu Source: `lark-cli` and a Feishu or Lark app with a bot.
 
 Node.js 22.19+ or 24+ is needed only when you build from source; the release tarball ships the built `lib/`.
 
-### From npm (recommended)
+### From this fork
+
+The branch ships the built bundle under `lib/`. From a clean checkout of `ssw/shiori`, pack the checked-in files and install the resulting tarball into the intended DSH profile.
 
 ```sh
-dsh plugin --profile <profile> add dsh-superagent
+archive=$(npm pack --silent)
+dsh plugin --profile <profile> add "file:$PWD/$archive"
 ```
 
-### From the release
-
-```sh
-dsh plugin --profile <profile> add \
-  https://github.com/jwangkun/dsh-superagent/releases/latest/download/dsh-superagent.tgz
-```
-
-### From a local tarball
-
-```sh
-dsh plugin --profile <profile> add ./dsh-superagent-<version>.tgz
-```
+Keep the tarball in place for profile reinstalls. See [Shiori setup](docs/009-shiori.md) before enabling Feishu.
 
 ### Restart and open the panel
 

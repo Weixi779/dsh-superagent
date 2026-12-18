@@ -1,0 +1,15 @@
+{
+  "ownerId": "ou_owner",
+  "botId": "ou_bot",
+  "appId": "cli_example",
+  "userCli": "/absolute/path/to/lark-cli",
+  "repositories": [
+    "/work/client",
+    "/work/server"
+  ],
+  "model": {
+    "provider": "openai-codex",
+    "model": "gpt-6.3-astra",
+    "reasoningEffort": "medium"
+  }
+}
