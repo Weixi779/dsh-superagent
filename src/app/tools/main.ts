@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import { UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
+import { TASK_TYPES, threadKey, UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
@@ -18,6 +18,7 @@ const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
 export interface MainToolsHost {
+  readonly workflows?: boolean
   readonly context: Context
   readonly engine: Pick<EngineForMainSession, 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note'> & EngineForPeople
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'atomic' | 'replyStatus' | 'settings'>
@@ -48,9 +49,12 @@ const RouteItemSchema = z.object({
   kind: z.enum(['accept', 'attach', 'ignore', 'stop']),
   trigger_id: z.string().describe('The candidate card\'s trigger_id; deciding it decides its batch.'),
   ticket_id: z.string().nullish().describe('attach and stop: the ticket.'),
+  task_type: z.enum(TASK_TYPES).nullish().describe('Accept or attach: choose the requested outcome. Keep diagnosis, explanation and review read-only.'),
+  parent_ticket_id: z.string().nullish().describe('Accept: prior ticket on this thread for a related new task. Evidence only.'),
+  development_request: z.string().nullish().describe('Development: quote the owner’s current implementation request verbatim, including delivery limits.'),
   title: z.string().nullish().describe('accept: a short label of at most 200 characters describing the original request; no added requirements or implementation advice.'),
   worktree_name: z.string().nullish().describe(`accept: ${WorktreeNameSchema.description ?? ''}`),
-  acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
+  acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the requested work and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
   reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
 }).strict()
@@ -60,6 +64,9 @@ type Field = Exclude<keyof RouteItem, 'kind' | 'trigger_id'>
 /** Each field's check, the kinds whose items read it and those that need it; an item of another kind leaves it unread. */
 const FIELDS: Record<Field, { check: z.ZodType; reads: readonly Kind[]; needs: readonly Kind[] }> = {
   ticket_id: { check: z.string(), reads: ['attach', 'stop'], needs: ['attach', 'stop'] },
+  task_type: { check: z.enum(TASK_TYPES), reads: ['accept', 'attach'], needs: [] },
+  parent_ticket_id: { check: z.string().trim().min(1), reads: ['accept'], needs: [] },
+  development_request: { check: z.string().trim().min(1), reads: ['accept', 'attach'], needs: [] },
   title: { check: z.string().max(200), reads: ['accept'], needs: ['accept'] },
   worktree_name: { check: WorktreeNameSchema, reads: ['accept'], needs: ['accept'] },
   acknowledgement: { check: AcknowledgementSchema, reads: ['accept'], needs: ['accept'] },
@@ -80,6 +87,35 @@ function invalid(item: RouteItem): string | undefined {
   }
   return undefined
 }
+/** Check the new Trigger, never an older report, before attaching it or carrying evidence into a new Ticket. */
+function workflowProblem(host: MainToolsHost, item: RouteItem): string | undefined {
+  if (item.kind !== 'accept' && item.kind !== 'attach') return
+  const type = item.task_type
+  if (!type && !host.workflows && !item.parent_ticket_id) return
+  if (!type) return 'Choose task_type for this request.'
+  const trigger = host.store.triggers.get(item.trigger_id)
+  if (!trigger?.human) return 'A workflow needs a human request.'
+  if (type === 'development') {
+    const quote = item.development_request?.trim()
+    const withoutMention = (text: string) => text.trim().replace(/^(?:@[^\s，,。！？!?:：]+[\s，,。！？!?:：]*)+/u, '')
+    const substantive = withoutMention(quote ?? '')
+    if (!quote || !/[\p{L}\p{N}]/u.test(substantive) || !trigger.text.includes(quote) || !withoutMention(trigger.text).includes(substantive)) {
+      return 'Quote the explicit change request from this message in development_request. A bare mention grants no development access.'
+    }
+  }
+  const attach = item.kind === 'attach'
+  const id = attach ? item.ticket_id : item.parent_ticket_id
+  if (!id) return
+  const parent = host.store.tickets.get(id)
+  if (!parent || parent.ended?.by === 'human') return 'Choose an existing ticket that was not stopped by a person.'
+  if (attach && parent.taskType !== type) return 'A different workflow needs accept with parent_ticket_id. Never change the original ticket’s permissions.'
+  const actor = parent.mandate.actor
+  if (actor.source !== trigger.actor.source || actor.id !== trigger.actor.id) return 'The requester must own the related ticket.'
+  if (!attach) {
+    const origin = host.store.triggers.get(parent.origin.triggerId)
+    if (!origin || threadKey(origin.threads[0]!) !== threadKey(trigger.threads[0]!)) return 'The parent must originate in this conversation.'
+  }
+}
 type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | undefined; triggerIds?: readonly string[] }
 /**
  * Carry out one routing decision as its Engine command, in a transaction of its own. `decided` holds the Triggers that this
@@ -95,7 +131,8 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
     case 'accept': {
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note })
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...item.task_type ? { taskType: item.task_type } : {},
+        ...item.parent_ticket_id ? { parentTicketId: item.parent_ticket_id } : {}, ...note })
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }
       if (decision.id === before) {
@@ -131,7 +168,7 @@ function routeTool(host: MainToolsHost): Tool {
       const decided = new Map<string, string>()
       const results = decisions.map(item => {
         const head = { trigger_id: item.trigger_id, kind: item.kind }
-        const problem = invalid(item)
+        const problem = invalid(item) ?? workflowProblem(host, item)
         if (problem) return { ...head, refused: problem }
         try {
           const result = route(host, item, decided)

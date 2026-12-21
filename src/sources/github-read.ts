@@ -103,15 +103,20 @@ export async function readGithub(commands: Commands, resource: string): Promise<
   // A commit's CI, such as the default branch's, which no PR names.
   const commit = /^github\/commits\/([0-9a-f]{7,40})\/checks$/.exec(resource)
   if (commit) return pullChecks(commands, commit[1]!)
-  const match = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread)(?:\/([1-9]\d*))?)?$/.exec(resource)
+  const match = /^github\/(issues|pulls)\/([1-9]\d*)(?:\/(comments|reviews|checks|thread|files)(?:\/([1-9]\d*))?)?$/.exec(resource)
   if (!match) {
-    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks')
+    throw new Error('Use github/issues/<number>, github/pulls/<number>, or append /comments/<page>, /reviews/<page>, /files/<page>, /thread/<comment-id> or /checks; or github/commits/<sha>/checks')
   }
   const [, kind, number, section, page = '1'] = match
-  if (kind === 'issues' && (section === 'reviews' || section === 'checks' || section === 'thread')) {
+  if (kind === 'issues' && (section === 'reviews' || section === 'files' || section === 'checks' || section === 'thread')) {
     throw new Error('Reviews, review threads and checks require a pull request')
   }
   const path = `${kind}/${number}`
+  if (section === 'files') {
+    const files = await commands.api(z.array(z.object({ filename: z.string(), status: z.string(), previous_filename: z.string().optional(),
+      additions: z.number(), deletions: z.number(), patch: z.string().optional() })), `${path}/files?per_page=10&page=${page}`)
+    return { files, ...files.length === 10 ? { next_resource: `github/${kind}/${number}/files/${Number(page) + 1}` } : {} }
+  }
   if (section === 'checks') {
     if (match[4]) throw new Error('Checks do not take a page number')
     const pr = await commands.api(z.looseObject({ head: z.looseObject({ sha: z.string() }) }), path)

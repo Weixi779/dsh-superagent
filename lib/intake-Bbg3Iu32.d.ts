@@ -429,6 +429,9 @@ interface PolicyEffect {
   requesterAllowed?: false;
   requester?: ActorRef;
 }
+declare const TASK_TYPES: readonly ["investigation", "development", "review", "question"];
+type TaskType = typeof TASK_TYPES[number];
+declare const readOnlyTask: (task?: TaskType) => task is "investigation" | "review" | "question";
 type TicketEndBy = 'executor' | 'human';
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped';
@@ -440,6 +443,10 @@ interface Attention {
 }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 interface Ticket {
+  /** Absent on legacy tickets, which retain their original workflow and workspace. */
+  taskType?: TaskType;
+  /** Same requester and conversation. Evidence only, never a transfer of the mandate. */
+  parentTicketId?: string;
   id: string;
   title: string;
   decisionId: string;
@@ -592,6 +599,8 @@ type AssessmentOutcome = {
   audit?: Record<string, unknown>;
   name?: string;
   note?: string;
+  taskType?: TaskType;
+  parentTicketId?: string;
 } | {
   kind: 'stop';
   ticketId: string;
@@ -741,4 +750,4 @@ interface Repositories {
 //#region src/core/intake.d.ts
 type ReceiveResult = 'stored' | 'duplicate' | 'filtered';
 //#endregion
-export { settled as $, MandateBasis as A, TicketEndBy as B, Decision as C, Follow as D, Execution as E, Thread as F, followupOwners as G, TicketOutcome as H, ThreadFact as I, latestReport as J, isoTime as K, ThreadFacts as L, ReportState as M, Strength as N, FollowupRecords as O, Text as P, runningAssignment as Q, ThreadRef as R, ChannelRef as S, Evaluation as T, Trigger as U, TicketInput as V, TriggerDisposition as W, reached as X, liveTicket as Y, readUntil as Z, ActorRef as _, DomainEvent as a, ReasonCode as at, AssignmentState as b, GateResult as c, Config as ct, Policy as d, Shiori as dt, threadKey as et, ReplyStatus as f, AcceptMode as g, SourceScope as h, Candidate as i, Reason as it, PolicyEffect as j, Mandate as k, OutboundMessage as l, Deployment as lt, ScopeResult as m, AssessmentOutcome as n, waitsForPerson as nt, DomainEvents as o, reasonText as ot, Repositories as p, latestAssignment as q, Assessor as r, REASONS as rt, Executor as s, said as st, ReceiveResult as t, ticketOutcome as tt, Outbox as u, DeploymentConfig as ut, AdmissionCell as v, DecisionKind as w, Attention as x, Assignment as y, Ticket as z };
+export { readOnlyTask as $, MandateBasis as A, ThreadRef as B, Decision as C, Follow as D, Execution as E, TaskType as F, Trigger as G, TicketEndBy as H, Text as I, isoTime as J, TriggerDisposition as K, Thread as L, ReportState as M, Strength as N, FollowupRecords as O, TASK_TYPES as P, reached as Q, ThreadFact as R, ChannelRef as S, Evaluation as T, TicketInput as U, Ticket as V, TicketOutcome as W, latestReport as X, latestAssignment as Y, liveTicket as Z, ActorRef as _, DomainEvent as a, waitsForPerson as at, AssignmentState as b, GateResult as c, ReasonCode as ct, Policy as d, Config as dt, readUntil as et, ReplyStatus as f, Deployment as ft, AcceptMode as g, SourceScope as h, Candidate as i, ticketOutcome as it, PolicyEffect as j, Mandate as k, OutboundMessage as l, reasonText as lt, ScopeResult as m, Shiori as mt, AssessmentOutcome as n, settled as nt, DomainEvents as o, REASONS as ot, Repositories as p, DeploymentConfig as pt, followupOwners as q, Assessor as r, threadKey as rt, Executor as s, Reason as st, ReceiveResult as t, runningAssignment as tt, Outbox as u, said as ut, AdmissionCell as v, DecisionKind as w, Attention as x, Assignment as y, ThreadFacts as z };

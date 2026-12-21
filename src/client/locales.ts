@@ -8,6 +8,11 @@ import { HEALTH_TEXT } from '../sources/host.ts'
 const TEXT = {
   // Shared
   title: ['Superagent', 'Superagent'],
+  'workflow.investigation': ['排障', 'Investigation'],
+  'workflow.development': ['开发', 'Development'],
+  'workflow.review': ['代码审查', 'Review'],
+  'workflow.question': ['咨询', 'Question'],
+  workflowParent: ['前序工单', 'Previous ticket'],
   close: ['关闭', 'Close'],
   cancel: ['取消', 'Cancel'],
   confirm: ['确定', 'Confirm'],

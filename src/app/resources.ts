@@ -31,6 +31,7 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'decision/<id>', holds: 'one decision with its audit' },
   { name: 'ticket/<id>', holds: 'a ticket\'s card, the trigger, decision and threads it is tied to, its latest assignments with the start of each '
     + 'report, and its inputs, newest first', executor: true },
+  { name: 'ticket/<id>/parent', holds: 'the earlier request and latest evidence for a related task, never permission', executor: true },
   { name: 'ticket/<id>/assignment', holds: 'its assignment text', executor: true },
   { name: 'ticket/<id>/assignments', holds: 'its assignments, newest first, with the start of each report', executor: true },
   { name: 'ticket/<id>/inputs', holds: 'its inputs, newest first', executor: true },
@@ -285,6 +286,13 @@ const ROUTES: readonly Route[] = [
       if (!report) throw new Error('Unknown assignment report')
       body = report.summary
     } else if (part !== undefined) throw new Error('Unknown context resource')
+    else if (section === 'parent' && !part) {
+      const parent = ticket.parentTicketId && host.store.tickets.get(ticket.parentTicketId)
+      if (!parent || parent.ended?.by === 'human') throw new Error('No available parent ticket')
+      body = JSON.stringify({ ticket_id: parent.id, task_type: parent.taskType, title: parent.title,
+        request: host.store.triggers.get(parent.origin.triggerId)?.text, outcome: parent.ended?.outcome,
+        latest_report: latestReport(parent)?.summary })
+    }
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
     else if (section === 'transcript') {

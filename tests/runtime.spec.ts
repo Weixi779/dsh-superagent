@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -215,6 +215,121 @@ beforeEach(async () => {
   deliveries.mockClear()
 })
 afterEach(async () => { expect(controller.prompt).not.toHaveBeenCalled(); await runtime?.stop(); vi.restoreAllMocks(); rmSync(directory, { recursive: true, force: true }) })
+
+async function startShiori() {
+  const repo = join(directory, 'widgets')
+  mkdirSync(repo, { recursive: true })
+  await (await restart({ shiori: { ownerId: MEMBER, botId: 'ou_bot', appId: 'cli_bot', userCli: BOT(), repositories: [repo] } })).ready
+  runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
+  return repo
+}
+
+const workflowRequest = (trigger: Trigger, task_type: string) => ({ kind: 'accept', trigger_id: trigger.id, task_type,
+  title: 'Check the account', worktree_name: worktreeName, acknowledgement: '收到，检查登录问题。' })
+async function workflowTicket(trigger: Trigger, type: string, extra = {}) {
+  const routed = await route({ ...workflowRequest(trigger, type), ...extra })
+  return runtime.store.tickets.get((routed.ticket as { ticket_id: string }).ticket_id)!
+}
+
+it.each(['running', 'ready'])('Shiori links development to a %s investigation without upgrading or reawakening it', async state => {
+  const repo = await startShiori()
+  const source = feishu('1', '@bot 为什么重复掉线？')
+  await receive(source)
+  expect(sections.get(runtime.masterId)!.text({})).toContain('Choose the work by its requested outcome')
+  await expect(route({ ...workflowRequest(source, 'investigation'), task_type: null })).rejects.toThrow('task_type')
+  const initial = await workflowTicket(source, 'investigation')
+  const worker = 'worker-' + initial.id
+  expect(initial.execution?.directory).toBe(repo)
+  const prompt = sections.get(worker)!.text({})
+  expect(prompt).toContain('Investigate the reported behavior')
+  expect(prompt).not.toContain('## Delivery requirements')
+  expect(prompt).not.toContain('Deliver the requested change')
+  expect(restricts.get(worker)?.at(-1)).toEqual({ allow: ['read', 'read_image', 'grep', 'skill'] })
+  for (const name of ['bash', 'write', 'edit', 'subagent', 'feishu_doc_edit']) {
+    expect(guards.get(worker)!({ name, arguments: {} })).toBe('Read-only ticket')
+  }
+  expect(await runTool(worker, 'orchestrator_git', { op: 'repos' })).toEqual({ repositories: ['widgets'] })
+  await expect(runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'See #23', pr_number: 23 })).rejects.toThrow('without claiming')
+  const evidence = 'Cold start is a leading hypothesis'
+  const report = () => runTool(worker, 'orchestrator_report', { state: 'ready', summary: evidence })
+  if (state === 'ready') {
+    await report()
+    expect(runtime.store.tickets.get(initial.id)?.ended).toBeDefined()
+  }
+  const next = feishu('2', '@bot 帮我修一下，先别推送', { root_id: 'om_1' })
+  await receive(next)
+  const candidate = relays(runtime.masterId).find(item => item.trigger_id === next.id)
+  expect(candidate).toMatchObject({ related_tickets: [expect.objectContaining({ ticket_id: initial.id, task_type: 'investigation' })] })
+  const auth = { development_request: '帮我修一下，先别推送' }
+  await expect(route({ kind: 'attach', trigger_id: next.id, task_type: 'development', ticket_id: initial.id, ...auth })).rejects.toThrow('different workflow')
+  await expect(workflowTicket(next, 'development', { development_request: '发布上线' })).rejects.toThrow('Quote')
+  const dev = await workflowTicket(next, 'development', { ...auth, parent_ticket_id: initial.id })
+  expect(dev).toMatchObject({ taskType: 'development', parentTicketId: initial.id })
+  expect(dev.execution?.directory).toBe(join(directory, 'work', dev.execution!.name))
+  const child = 'worker-' + dev.id
+  expect(sections.get(child)!.text({})).toContain('Deliver the requested change')
+  expect(sections.get(child)!.text({})).toContain('## Delivery requirements')
+  expect(sections.get(child)!.text({})).not.toContain('Investigate the reported behavior')
+  expect(relays(child)[0]).toMatchObject({ task_type: 'development', parent_read: 'ticket/' + dev.id + '/parent' })
+  expect(runtime.store.tickets.get(initial.id)?.inputs).toHaveLength(0)
+  if (state === 'running') await report()
+  expect(JSON.stringify(await runTool(child, 'orchestrator_read', { resource: 'ticket/' + dev.id + '/parent' }))).toContain(evidence)
+  await expect(runTool(child, 'orchestrator_read', { resource: 'ticket/' + initial.id + '/transcript' })).rejects.toThrow('does not belong')
+  expect((await api('GET', 'tickets/' + dev.id)).body).toMatchObject({ taskType: 'development', parentTicketId: initial.id })
+  expect(await receive(next)).toBe('duplicate')
+  expect(runtime.store.tickets.list()).toHaveLength(2)
+})
+
+it.each([['review', 'Review an existing change'], ['question', 'Answer the question']])('Shiori keeps %s follow-ups on the matching ticket', async (task, heading) => {
+  await startShiori()
+  const first = feishu('1', '@bot 看看这次修改')
+  await receive(first)
+  const original = await workflowTicket(first, task)
+  const worker = 'worker-' + original.id
+  expect(sections.get(worker)!.text({})).toContain(heading)
+  await runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'Ready' })
+  const next = feishu('2', '@bot 继续，看看另一个入口', { root_id: 'om_1' })
+  await receive(next)
+  await route({ kind: 'attach', ticket_id: original.id, trigger_id: next.id, task_type: task })
+  expect(runtime.store.tickets.get(original.id)?.assignments).toHaveLength(2)
+  const unrelated = feishu('3', '@bot')
+  await receive(unrelated)
+  await expect(workflowTicket(unrelated, 'development', { development_request: 'bot' })).rejects.toThrow('Quote')
+  await expect(workflowTicket(unrelated, 'question', { parent_ticket_id: original.id })).rejects.toThrow('conversation')
+})
+
+it('Shiori preserves type after restart and refuses a stopped parent or another requester', async () => {
+  await startShiori()
+  const source = feishu('1', '@bot 谁在处理这个告警')
+  await receive(source)
+  const ticket = await workflowTicket(source, 'question')
+  await runTool('worker-' + ticket.id, 'orchestrator_report', { state: 'ready', summary: 'Answered' })
+  await startShiori()
+  expect(runtime.store.tickets.get(ticket.id)?.taskType).toBe('question')
+  const guest = feishu('2', '@bot 接着看看', { sender_id: 'ou_guest', root_id: 'om_1' })
+  await receive(guest)
+  await expect(workflowTicket(guest, 'review', { parent_ticket_id: ticket.id })).rejects.toThrow('requester')
+  const follow = feishu('3', '@bot 继续解释', { root_id: 'om_1' })
+  await receive(follow)
+  await route({ kind: 'attach', trigger_id: follow.id, task_type: 'question', ticket_id: ticket.id })
+  const stop = feishu('4', '@bot 停下', { root_id: 'om_1' })
+  await receive(stop)
+  await route({ kind: 'stop', trigger_id: stop.id, ticket_id: ticket.id })
+  expect(runtime.store.tickets.get(ticket.id)?.ended?.by).toBe('human')
+  const next = feishu('5', '@bot 修一下', { root_id: 'om_1' })
+  await receive(next)
+  await expect(workflowTicket(next, 'development', { development_request: next.text, parent_ticket_id: ticket.id })).rejects.toThrow('stopped')
+})
+
+it('Shiori accepts a direct combined investigation and fix request as one change', async () => {
+  await startShiori()
+  const source = feishu('1', '@bot 查清原因并修复')
+  await receive(source)
+  const change = await workflowTicket(source, 'development', { development_request: '查清原因并修复' })
+  expect(change.taskType).toBe('development')
+  expect(change.parentTicketId).toBeUndefined()
+  expect(tools.get('worker-' + change.id)?.has('orchestrator_git')).toBe(false)
+})
 
 it('relays an explicit member mention as a candidate and creates the ticket, acknowledgement, subscription and worker on accept', async () => {
   const { trigger, ticket, sessionId } = await acceptedTicket()

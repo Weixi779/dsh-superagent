@@ -106,7 +106,7 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
 }
 
 export function TicketPage({ id }: { id: string }) {
-  const { t, call } = usePanel()
+  const { t, call, navigate } = usePanel()
   const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
   const after = async (request: Promise<unknown>) => { await request; await reload() }
   if (!data) return <><PageHead
@@ -135,6 +135,9 @@ export function TicketPage({ id }: { id: string }) {
     </PageHead>
     {error && <LoadState error={error} loading={false} />}
     <div className="dt-row-meta dt-status-line">
+      {data.taskType && <Tag tone="quiet">{t(`workflow.${data.taskType}`)}</Tag>}
+      {data.parentTicketId && <button type="button" className="dt-open" onClick={() => navigate({ page: 'execution', id: data.parentTicketId! })}>
+        {t('workflowParent')} · {data.parentTicketId.slice(0, 8)}</button>}
       <StageMark state={status.dot} icon={status.icon} label={status.label} />
       <LabelValue label={t('ticketMandateLabel')} value={valueLabel(t, 'strength', data.mandate.strength)} />
       <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', data.mandate.actor.source)} · ${actor}`} />

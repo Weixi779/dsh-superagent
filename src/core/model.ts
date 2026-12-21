@@ -268,6 +268,10 @@ export interface PolicyEffect {
   requester?: ActorRef
 }
 
+export const TASK_TYPES = ['investigation', 'development', 'review', 'question'] as const
+export type TaskType = typeof TASK_TYPES[number]
+export const readOnlyTask = (task?: TaskType) => task !== undefined && task !== 'development'
+
 export type TicketEndBy = 'executor' | 'human'
 /** How a ticket ended: with its result, with its pull request merged or closed unmerged, with nothing to do, or stopped by a person. */
 export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'
@@ -275,6 +279,10 @@ export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'sto
 export interface Attention { id: string; question: string; triggerId?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 export interface Ticket {
+  /** Absent on legacy tickets, which retain their original workflow and workspace. */
+  taskType?: TaskType
+  /** Same requester and conversation. Evidence only, never a transfer of the mandate. */
+  parentTicketId?: string
   id: string
   title: string
   decisionId: string

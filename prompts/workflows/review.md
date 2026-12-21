@@ -1,0 +1,3 @@
+## Review an existing change
+
+Establish the target revision and base. Inspect the actual diff in context and follow affected callers and invariants. Prioritize concrete regressions, including edge cases and missing verification. Test each finding against counterevidence and distinguish pre-existing behavior. Report actionable findings in severity order with file, line or symbol, triggering conditions, impact and suggested correction. If there are no supported findings, say so and name any material gaps. If the diff was unavailable, say what could be checked. Keep the review in the requested conversation.

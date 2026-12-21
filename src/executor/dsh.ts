@@ -3,8 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mkdir, rmdir, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
+import { basename, dirname, join } from 'node:path'
+import { key, latestAssignment, latestReport, liveTicket, readOnlyTask, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
@@ -67,7 +67,7 @@ export interface ExecutorHost {
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
   readonly health: HealthEntry
-  readonly machine: Pick<Machine, 'stateDir'>
+  readonly machine: Pick<Machine, 'stateDir' | 'shiori'>
   readonly lifetime: AbortSignal
   /** Session manager for worker sessions and for relaying worker reports to the main Session. */
   readonly sessions: Pick<Sessions, 'ensure' | 'prompt' | 'promptedId' | 'relay' | 'holds'>
@@ -236,7 +236,15 @@ export class DshExecutor implements Executor {
   }
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
-    return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir) }
+    const { machine, store } = this.host
+    const settings = store.settings()
+    const execution = ticketExecution(ticket, outcome, settings, machine.stateDir)
+    if (readOnlyTask(ticket.taskType)) {
+      const repo = String(settings.sources.github?.config.repository ?? '').split('/').pop()
+      const local = machine.shiori?.repositories.find(path => basename(path) === repo)
+      execution.directory = local ?? join(machine.stateDir, 'readonly', ticket.id)
+    }
+    return { ...ticket, execution }
   }
   /**
    * Runs the configured `executor.prepare` command for a new ticket workspace in its parent directory with the ticket's
@@ -432,7 +440,12 @@ export class DshExecutor implements Executor {
     const workspace = ticket.execution?.directory ?? ''
     if (!current()) return
     // Prepare the workspace directory once; an existing directory counts as already prepared, including worktrees created before `prepare` commands existed.
-    if (!await stat(workspace).then(() => true, () => false)) {
+    if (readOnlyTask(ticket.taskType)) {
+      if (workspace === join(this.host.machine.stateDir, 'readonly', ticket.id)) await mkdir(workspace, { recursive: true })
+      else if (!this.host.machine.shiori?.repositories.includes(workspace) || !await stat(workspace).then(dir => dir.isDirectory(), () => false)) {
+        throw new PrepareFailed('Read-only repository unavailable. Check configured repositories before retrying.')
+      }
+    } else if (!await stat(workspace).then(() => true, () => false)) {
       await this.prepareDirectory(ticket)
       if (!current()) return
     }
@@ -459,7 +472,10 @@ export class DshExecutor implements Executor {
     if (!current()) return
     const batch = told ? [] : batchOf(this.host, ticket).map(batchLine)
     const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried })
-      : JSON.stringify({ ticket_id: ticket.id, title: ticket.title, ...(brief ? { assignment: brief } : {}),
+      : JSON.stringify({ ticket_id: ticket.id, title: ticket.title,
+        ...ticket.taskType ? { task_type: ticket.taskType } : {},
+        ...ticket.parentTicketId ? { parent_ticket_id: ticket.parentTicketId, parent_read: `ticket/${ticket.id}/parent` } : {},
+        ...(brief ? { assignment: brief } : {}),
         ...(read ? { assignment_chars: chars, assignment_read: read } : {}), ...(card ? { trigger: card } : {}),
         ...(batch.length ? { batch } : {}), ...retried })
     const requestId = later ? `assignment:${ticket.id}:${assignment.id}` : first
