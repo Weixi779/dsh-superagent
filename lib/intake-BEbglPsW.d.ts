@@ -1,6 +1,6 @@
-import { Volatile } from "@deepseek-ai/cordis";
 import { z } from "zod";
 import s from "@deepseek-ai/schemastery";
+import { Volatile } from "@deepseek-ai/cordis";
 import "@deepseek-ai/dsh-subprocess";
 //#region src/shiori.d.ts
 declare const schema: z.ZodObject<{
@@ -8,6 +8,7 @@ declare const schema: z.ZodObject<{
   botId: z.ZodString;
   appId: z.ZodString;
   userCli: z.ZodString;
+  grantOnlyApi: z.ZodOptional<z.ZodBoolean>;
   repositories: z.ZodDefault<z.ZodArray<z.ZodString>>;
   model: z.ZodOptional<z.ZodObject<{
     provider: z.ZodString;

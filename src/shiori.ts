@@ -10,6 +10,7 @@ const schema = z.object({
   botId: openId,
   appId: z.string().regex(/^cli_[A-Za-z0-9]+$/),
   userCli: absolutePath,
+  grantOnlyApi: z.boolean().optional(),
   repositories: z.array(absolutePath).default([]),
   model: z.object({
     provider: z.string().min(1), model: z.string().min(1), reasoningEffort: z.string().min(1).optional(),

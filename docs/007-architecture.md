@@ -334,6 +334,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
 | `src/app/shiori-setup.ts` | Optional setup after the Feishu source has registered, preserving the deployment's pause and GitHub settings |
+| `src/app/grant-route.ts` | Personal grant routing, cooldowns and subscription fallback |
+| `src/infra/grant.ts` | Private OpenAI Responses adapter and credential boundary |
 | `src/app/role-models.ts` | Lists DSH provider models and applies Eval and Executor routes to new and resumed Sessions |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
@@ -427,6 +429,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/followups.spec.ts` | A person's follow-up on a Ticket's Thread: its notice to the main Session, the tools that act on it, what a burst costs; a worker's hand-back and context follow, and the main Session's note |
 | `tests/health.spec.ts` | One health entry per part, each cleared by its own next success |
 | `tests/delivery.spec.ts` | `AgentDelivery` |
+| `tests/grant.spec.ts` | Grant routing and the OpenAI transport boundary |
 | `tests/inspect.spec.ts` | Read-only Git history and GitHub patch access for Shiori workers |
 | `tests/shiori.spec.ts` | Personal Feishu bindings, mention filtering, bounded topic reads, reaction deduplication and reply routing |
 | `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |

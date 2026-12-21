@@ -36,6 +36,12 @@ export function ExecutionStatus({ filter: current, state, reload }: {
         ? 'resumeProcessingConfirm' : 'pauseProcessingConfirm')}
         onConfirm={pause} />
     </div>
+    {state.grant && <div className="dt-row-meta">
+      <LabelValue label={t('grantRoute')} value={t(state.grant.disabled ? 'grantOff' : state.grant.cause && (state.grant.retryAt ?? 0) > Date.now()
+        ? `grant.${state.grant.cause}` : 'grantFirst')} />
+      <LabelValue label={t('grantUsed')} value={state.grant.apiCalls} />
+      <LabelValue label={t('grantFallback')} value={state.grant.subscriptionCalls} />
+    </div>}
     <div className="dt-filters">
       {TICKET_FILTERS.map(value => <Pill key={value} active={current === value}
         onClick={() => { setLimit(20); navigate({ page: 'execution', query: value === 'open' ? {} : { filter: value } },

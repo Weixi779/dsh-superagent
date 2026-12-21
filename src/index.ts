@@ -1,6 +1,11 @@
 /** Main plugin entry: mounts the Runtime and provides its restart callback for deployment account changes. */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-settings'
+import { KV } from './kv.ts'
+import { grantRoute, grantOff, initialGrant } from './app/grant-route.ts'
+import { responses } from './infra/grant.ts'
+import { liveTicket } from './core/index.ts'
+import { ticketOfSession } from './executor/dsh.ts'
 import { Runtime } from './app/runtime.ts'
 import { Config, machineOf, type DeploymentConfig } from './deployment.ts'
 
@@ -20,6 +25,21 @@ export async function apply(ctx: Context, config: DeploymentConfig): Promise<voi
   }
   const runtime = new Runtime(ctx, machine, restart)
   ctx.effect(() => async () => { await runtime.stop() })
+  if (machine.shiori?.grantOnlyApi) {
+    const { store } = runtime
+    ctx.on('llm/stream', grantRoute({
+      state: store.get(KV.shiori.grant) ?? initialGrant(),
+      save: value => store.set(KV.shiori.grant, value),
+      disabled: () => grantOff(machine.stateDir),
+      api: responses(ctx, machine.stateDir),
+      eligible: id => {
+        if (id === runtime.masterId) return true
+        const ticketId = ticketOfSession(id)
+        const ticket = ticketId && store.tickets.get(ticketId)
+        return !!ticket && liveTicket(ticket)
+      },
+    }))
+  }
   await runtime.ready
   ctx.logger.info(runtime.configured() ? 'dsh-superagent ready; the Superagent sidebar entry opens the management panel' : `dsh-superagent is waiting for setup: ${runtime.setupProblem?.detail ?? ''}`)
 }
