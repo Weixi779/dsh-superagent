@@ -2,6 +2,7 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
+import { referenceAccess } from './ticket-number.ts'
 import { readGithub } from '../sources/github-read.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu-read.ts'
 import { feishuRef } from '../sources/feishu.ts'
@@ -288,10 +289,14 @@ const ROUTES: readonly Route[] = [
     } else if (part !== undefined) throw new Error('Unknown context resource')
     else if (section === 'parent' && !part) {
       const parent = ticket.parentTicketId && host.store.tickets.get(ticket.parentTicketId)
-      if (!parent || parent.ended?.by === 'human') throw new Error('No available parent ticket')
-      body = JSON.stringify({ ticket_id: parent.id, task_type: parent.taskType, title: parent.title,
-        request: host.store.triggers.get(parent.origin.triggerId)?.text, outcome: parent.ended?.outcome,
-        latest_report: latestReport(parent)?.summary })
+      const current = host.store.triggers.get(ticket.origin.triggerId)
+      const source = parent ? host.store.triggers.get(parent.origin.triggerId) : undefined
+      const access = parent && current && referenceAccess(source, current, parent)
+      if (!parent || !access) throw new Error('No available parent ticket')
+      body = JSON.stringify(access === 'link'
+        ? { access, ticket_number: parent.ticketNumber, notice: 'Different audience. Use this thread only or ask for shareable context.' }
+        : { access, ticket_number: parent.ticketNumber, ticket_id: parent.id, task_type: parent.taskType, title: parent.title,
+          request: source?.text, outcome: parent.ended?.outcome, latest_report: latestReport(parent)?.summary })
     }
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
@@ -314,6 +319,10 @@ const ROUTES: readonly Route[] = [
 export async function readResource(host: ResourceHost, resource: string, offset: number, limit: number | undefined, ticketId?: string,
   signal?: AbortSignal) {
   const name = resource.replace(/^event\//, 'trigger/').replace(/^task\//, 'ticket/').replace(/^observation\//, 'decision/')
+    .replace(/^ticket\/(sh-\d+)(?=\/|$)/i, (path, number: string) => {
+      const ticket = host.store.tickets.byNumber(number)
+      return ticket ? 'ticket/' + ticket.id : path
+    })
   const route = ROUTES.find(([route]) => route.endsWith('/') ? name.startsWith(route) : name === route)
   if (!route) throw new Error('Unknown context resource')
   const sessionId = ticketId ? workerSessionId(ticketId) : host.masterId

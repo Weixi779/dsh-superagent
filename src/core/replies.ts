@@ -64,8 +64,11 @@ export class Replies extends EnginePart {
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
+    const candidates = !request.ticketId && trigger ? this.repo.tickets.list() : []
     const ticket = request.ticketId ? this.require(request.ticketId)
-      : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
+      : trigger ? candidates.find(item => item.answers?.includes(trigger.id))
+        ?? candidates.find(item => item.origin.triggerId === trigger.id)
+        ?? candidates.find(item => this.reaches(item, trigger)) : undefined
     if (request.purpose === 'result') {
       const outcome = ticket && ticketOutcome(ticket)
       const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'

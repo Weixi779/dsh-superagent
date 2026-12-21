@@ -6,10 +6,12 @@ import { feishuRef, feishuSettings } from '../sources/feishu.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { triggerMessage } from '../executor/dsh.ts'
 import { relatedTickets, ticketCard, triggerCard } from './cards.ts'
+import { referenceAccess, references } from './ticket-number.ts'
 import type { Store } from './store.ts'
 import type { TextCache } from './cache.ts'
 
 export interface LinkHost {
+  readonly workflows?: boolean
   readonly store: Pick<Store, 'settings' | 'triggers' | 'threads' | 'tickets'>
   readonly links: TextCache
   readonly commands: Commands
@@ -56,6 +58,12 @@ export async function candidateCard(host: LinkHost, candidate: Candidate) {
   const primary = candidate.triggers.at(-1)!
   const settings = host.store.settings()
   const delivered = host.store.triggers.disposition(primary.id)?.fanout ?? []
+  const numbers = host.workflows ? references(primary.text).map(number => {
+    const ticket = host.store.tickets.byNumber(number)
+    const access = ticket && referenceAccess(host.store.triggers.get(ticket.origin.triggerId), primary, ticket)
+    if (!ticket || !access) return { number, access: 'unavailable' }
+    return { number, access, ticket_id: ticket.id, ...ticket.taskType && access !== 'link' ? { task_type: ticket.taskType } : {} }
+  }) : []
   const referenced = referencedTickets(host, primary, candidate.tickets)
   // Triggers that a worker Session handed back as outside its ticket's scope, with the worker's reason.
   const handedBack = candidate.triggers.flatMap(trigger => (host.store.triggers.disposition(trigger.id)?.handbacks ?? [])
@@ -64,6 +72,7 @@ export async function candidateCard(host: LinkHost, candidate: Candidate) {
   const others = candidate.triggers.filter(trigger => trigger.id !== primary.id)
   return { ...triggerMessage(primary, await sourceLink(host, primary), undefined, repliedTo(host, primary)), strength: candidate.strength,
     mode: settings.eval.mode, ...others.length ? { batch: others.map(trigger => triggerCard(trigger)) } : {},
+    ...numbers.length ? { ticket_references: numbers } : {},
     ...handedBack.length ? { handed_back: handedBack } : {}, ...relatedTickets(candidate.tickets),
     ...(delivered.length ? { delivered_to: delivered } : {}), ...(referenced.length ? { referenced_tickets: referenced.map(ticketCard) } : {}),
     next_action: candidate.strength === 'explicit' ? 'Route it with orchestrator_route as dispatch says: accept, attach, stop or ignore.'

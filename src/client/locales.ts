@@ -13,6 +13,8 @@ const TEXT = {
   'workflow.review': ['代码审查', 'Review'],
   'workflow.question': ['咨询', 'Question'],
   workflowParent: ['前序工单', 'Previous ticket'],
+  sentReplies: ['已发送的回复', 'Sent replies'],
+  workflowChild: ['后续工单', 'Follow-up ticket'],
   grantRoute: ['Shiori 模型通道', 'Shiori routing'],
   grantFirst: ['优先使用 OpenAI API', 'OpenAI API first'],
   grantOff: ['仅订阅', 'Subscription only'],

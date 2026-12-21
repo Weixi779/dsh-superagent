@@ -472,7 +472,7 @@ export class DshExecutor implements Executor {
     if (!current()) return
     const batch = told ? [] : batchOf(this.host, ticket).map(batchLine)
     const text = told ? JSON.stringify({ ticket_id: ticket.id, assignment: ticket.assignments.length, ...retried })
-      : JSON.stringify({ ticket_id: ticket.id, title: ticket.title,
+      : JSON.stringify({ ticket_id: ticket.id, ...ticket.ticketNumber ? { ticket_number: ticket.ticketNumber } : {}, title: ticket.title,
         ...ticket.taskType ? { task_type: ticket.taskType } : {},
         ...ticket.parentTicketId ? { parent_ticket_id: ticket.parentTicketId, parent_read: `ticket/${ticket.id}/parent` } : {},
         ...(brief ? { assignment: brief } : {}),

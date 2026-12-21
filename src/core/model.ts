@@ -279,9 +279,11 @@ export type TicketOutcome = 'completed' | 'merged' | 'closed' | 'dropped' | 'sto
 export interface Attention { id: string; question: string; triggerId?: string }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 export interface Ticket {
+  /** Stable display reference within a numbered installation. The internal id remains authoritative. */
+  ticketNumber?: string
   /** Absent on legacy tickets, which retain their original workflow and workspace. */
   taskType?: TaskType
-  /** Same requester and conversation. Evidence only, never a transfer of the mandate. */
+  /** Same requester. Access depends on the destination. Never a transfer of the mandate. */
   parentTicketId?: string
   id: string
   title: string

@@ -130,14 +130,17 @@ export function TicketPage({ id }: { id: string }) {
       {opening?.url && <ActionLink href={opening.url}>{t('openThread', { source: valueLabel(t, 'source', opening.source) })}</ActionLink>}
       {data.actions.retry && <ConfirmButton variant="outline" icon="refresh" label={t('retry')} title={t('retryTitle')}
         message={t('retryConfirm', { title: data.title })}
-        onConfirm={() => after(call('POST tickets/:id/retry', { id }))} />}
+        onConfirm={() => after(call('POST tickets/:id/retry', { id: data.id }))} />}
       {data.sessionId && <SessionButton variant="outline" sessionId={data.sessionId} />}
     </PageHead>
     {error && <LoadState error={error} loading={false} />}
     <div className="dt-row-meta dt-status-line">
+      {data.ticketNumber && <Tag tone="neutral">{data.ticketNumber}</Tag>}
       {data.taskType && <Tag tone="quiet">{t(`workflow.${data.taskType}`)}</Tag>}
       {data.parentTicketId && <button type="button" className="dt-open" onClick={() => navigate({ page: 'execution', id: data.parentTicketId! })}>
-        {t('workflowParent')} · {data.parentTicketId.slice(0, 8)}</button>}
+        {t('workflowParent')} · {data.parentNumber ?? data.parentTicketId.slice(0, 8)}</button>}
+      {data.children?.map(child => <button type="button" key={child.id} title={child.title} className="dt-open"
+        onClick={() => navigate({ page: 'execution', id: child.id })}>{t('workflowChild')} · {child.ticketNumber}</button>)}
       <StageMark state={status.dot} icon={status.icon} label={status.label} />
       <LabelValue label={t('ticketMandateLabel')} value={valueLabel(t, 'strength', data.mandate.strength)} />
       <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', data.mandate.actor.source)} · ${actor}`} />
@@ -166,6 +169,13 @@ export function TicketPage({ id }: { id: string }) {
         context={thread.context} />)}</ul>
     </Section>}
     <div className="dt-details">
+      {data.replies?.length && <Details icon="message" title={`${t('sentReplies')} · ${data.replies.length}`}>
+        <ul className="dt-list">{data.replies.map(reply => <li className="dt-row" key={reply.id}>
+          <div><span className="dt-hint">{valueLabel(t, 'source', reply.source)}</span>
+            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{reply.text}</p>
+            {reply.footer && <span className="dt-hint">{reply.footer}</span>}</div>
+        </li>)}</ul>
+      </Details>}
       {/* A single Assignment adds nothing beyond the status line; list Assignments only once work has been resumed or handed over. */}
       {data.assignments.length > 1 && <Details icon="queue" title={`${t('term.assignment')} · ${data.assignments.length}`} open><Assignments
         ticket={data} /></Details>}
@@ -195,7 +205,7 @@ export function TicketPage({ id }: { id: string }) {
     {data.actions.stop && <div className="dt-danger-zone">
       <span className="dt-hint">{t('stopHint')}</span>
       <ConfirmButton variant="outline" label={t('stop')} title={t('stopConfirmTitle')} message={t('stopConfirm', { title: data.title })}
-        onConfirm={() => after(call('POST tickets/:id/stop', { id }))} />
+        onConfirm={() => after(call('POST tickets/:id/stop', { id: data.id }))} />
     </div>}
   </>
 }

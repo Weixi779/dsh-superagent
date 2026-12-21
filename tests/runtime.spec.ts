@@ -231,6 +231,130 @@ async function workflowTicket(trigger: Trigger, type: string, extra = {}) {
   return runtime.store.tickets.get((routed.ticket as { ticket_id: string }).ticket_id)!
 }
 
+it('Shiori backfills in creation order, keeps numbers across restarts and rolls back failed writes', async () => {
+  const { ticket } = await acceptedTicket()
+  const store = runtime.store
+  expect(ticket.ticketNumber).toBeUndefined()
+  const old = { ...ticket, id: 'older', createdAt: '2019-01-01T00:00:00Z' }
+  store.tickets.save(old)
+  store.tickets.save({ ...old, id: 'same-time' })
+  store.enableTicketNumbers()
+  expect(store.tickets.byNumber('sh-1')).toEqual({ ...old, ticketNumber: 'SH-0001' })
+  expect(store.tickets.byNumber('SH-0002')?.id).toBe('same-time')
+  expect(store.tickets.byNumber('SH-0003')?.id).toBe(ticket.id)
+  expect(() => store.atomic(() => {
+    store.tickets.save({ ...old, id: 'rollback' })
+    throw new Error('cancelled')
+  })).toThrow('cancelled')
+  store.tickets.save({ ...old, ticketNumber: 'SH-9999' })
+  store.tickets.save({ ...old, id: 'new' })
+  const snapshot = store.tickets.list()
+  expect(snapshot.map(t => t.ticketNumber)).toEqual(['SH-0004', 'SH-0002', 'SH-0001', 'SH-0003'])
+  store.enableTicketNumbers()
+  expect(store.tickets.list()).toEqual(snapshot)
+})
+
+it('Shiori looks up a stable number, attaches in place and links a change in the destination topic', async () => {
+  await startShiori()
+  const first = feishu('1', '@bot 为什么冷启动掉线？')
+  await receive(first)
+  const initial = await workflowTicket(first, 'investigation')
+  expect(initial.ticketNumber).toBe('SH-0001')
+  const worker = 'worker-' + initial.id
+  const ready = () => runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'Evidence from the previous investigation' })
+  await ready()
+  const next = feishu('2', '@bot 继续查sh-1，有新日志', { root_id: 'om_1' })
+  await receive(next)
+  await route({ kind: 'attach', trigger_id: next.id, task_type: 'investigation', ticket_id: 'sh-1' })
+  expect(runtime.store.tickets.list()).toHaveLength(1)
+  await ready()
+  await startShiori()
+  expect(runtime.store.tickets.byNumber('SH-1')?.id).toBe(initial.id)
+  expect((await api('GET', 'search?q=sh-1')).body).toMatchObject({ tickets: [{ ticketNumber: 'SH-0001', id: initial.id }] })
+  const change = feishu('3', '@bot 基于 SH-0001 的结论修一下，先不推')
+  await receive(change)
+  expect(relays(runtime.masterId).find(c => c.trigger_id === change.id)).toMatchObject({
+    ticket_references: [{ number: 'SH-0001', ticket_id: initial.id, access: 'evidence', task_type: 'investigation' }] })
+  await expect(route({ kind: 'attach', trigger_id: change.id, ticket_id: 'SH-1', task_type: 'investigation' })).rejects.toThrow('conversation')
+  const child = await workflowTicket(change, 'development', { development_request: change.text })
+  expect(child).toMatchObject({ ticketNumber: 'SH-0002', parentTicketId: initial.id })
+  expect((await api('GET', 'tickets/SH-0001')).body).toMatchObject({ children: [{ ticketNumber: 'SH-0002' }] })
+  expect((await api('GET', 'tickets/SH-2')).body).toMatchObject({ parentNumber: 'SH-0001' })
+  const second = 'worker-' + child.id
+  expect(JSON.stringify(await runTool(second, 'orchestrator_read', { resource: 'ticket/sh-2/parent' }))).toContain('Evidence from the previous investigation')
+  await expect(runTool(second, 'orchestrator_read', { resource: 'ticket/SH-1/result' })).rejects.toThrow('does not belong')
+  await runTool(second, 'orchestrator_report', { state: 'ready', summary: 'Done' })
+  const send = () => runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: 'SH-2', purpose: 'result', text: '已修复，未推送。' })
+  await send()
+  await send()
+  const replies = vi.mocked(Commands.prototype.lark).mock.calls.map(([args]) => args)
+    .filter(args => args.includes('--markdown') && args.some(v => v.includes('已修复，未推送。')))
+  expect(replies).toHaveLength(1)
+  expect(replies[0]).toContain('om_3')
+  expect((await api('GET', 'tickets/sh-2')).body).toMatchObject({
+    replies: [{ text: '已修复，未推送。', footer: expect.stringContaining('SH-0002') }] })
+  expect(replies[0]!.find(v => v.includes('已修复'))).toMatch(/^已修复，未推送。\n\nSH-0002 · 开发 · [^·]+ · 关联 SH-0001$/)
+})
+
+it.each(['group', 'p2p'])('Shiori scopes prior evidence for a new %s destination', async chat_type => {
+  await startShiori()
+  const config = runtime.store.settings()
+  const source = config.sources.feishu!
+  runtime.store.saveSettings({ ...config, sources: { ...config.sources, feishu: { ...source, config: { ...source.config, otherChats: 'mentions' } } } })
+  const first = feishu('1', '@bot PRIVATE_REQUEST')
+  await receive(first)
+  const ticket = await workflowTicket(first, 'investigation')
+  await runTool('worker-' + ticket.id, 'orchestrator_report', { state: 'ready', summary: 'PRIVATE_REPORT' })
+  const next = feishu('2', '@bot SH-1 当时怎么判断的？', { chat_type, chat_id: 'oc_elsewhere' })
+  await receive(next)
+  const candidate = relays(runtime.masterId).find(c => c.trigger_id === next.id)
+  expect(candidate).toMatchObject({ ticket_references: [{ number: 'SH-0001', access: chat_type === 'p2p' ? 'evidence' : 'link' }] })
+  expect(JSON.stringify(candidate)).not.toContain('PRIVATE_')
+  const child = await workflowTicket(next, 'question', { parent_ticket_id: 'sh-1' })
+  const read = JSON.stringify(await runTool('worker-' + child.id, 'orchestrator_read', { resource: 'ticket/SH-2/parent' }))
+  expect(read).toContain('SH-0001')
+  if (chat_type === 'p2p') expect(read).toContain('PRIVATE_REPORT')
+  else {
+    expect(read).not.toContain('PRIVATE_')
+    expect(read).not.toContain(ticket.title)
+  }
+})
+
+it('Shiori treats a number alone as a lookup and signs the private acknowledgement', async () => {
+  await startShiori()
+  const original = feishu('1', '@bot 查一下播放器')
+  await receive(original)
+  const parent = await workflowTicket(original, 'investigation')
+  const request = feishu('2', 'SH-1', { chat_type: 'p2p', chat_id: 'oc_private', mentions: [] })
+  await receive(request)
+  await expect(route({ kind: 'stop', trigger_id: request.id, ticket_id: parent.id })).rejects.toThrow('lookup')
+  await expect(workflowTicket(request, 'development', { development_request: 'SH' })).rejects.toThrow('lookup')
+  const child = await workflowTicket(request, 'question')
+  expect(child.parentTicketId).toBe(parent.id)
+  expect(relays('worker-' + child.id)[0]).toMatchObject({ ticket_number: 'SH-0002' })
+  const replies = vi.mocked(Commands.prototype.lark).mock.calls.map(([args]) => args).filter(args => args.includes('om_2') && args.includes('--markdown'))
+  expect(replies).toHaveLength(1)
+  expect(replies[0]).toContain('收到，检查登录问题。\n\nSH-0002 · 咨询 · 排队中 · 关联 SH-0001')
+})
+
+it('Shiori refuses ambiguous, missing, mismatched or bare development references', async () => {
+  await startShiori()
+  const first = feishu('1', '@bot 看看')
+  await receive(first)
+  const ticket = await workflowTicket(first, 'investigation')
+  const bare = feishu('2', '@bot SH-1')
+  await receive(bare)
+  await expect(workflowTicket(bare, 'development', { development_request: bare.text })).rejects.toThrow('Quote')
+  await expect(workflowTicket(bare, 'question', { parent_ticket_id: 'other' })).rejects.toThrow('referenced')
+  for (const [id, ref] of [['3', 'SH-0'], ['4', 'SH-9999'], ['5', 'SH-1 和 SH-2']] as const) {
+    const next = feishu(id, '@bot 修一下 ' + ref)
+    await receive(next)
+    await expect(workflowTicket(next, 'development', { development_request: next.text })).rejects.toThrow('ambiguous')
+    await expect(route({ kind: 'stop', trigger_id: next.id, ticket_id: ticket.id })).rejects.toThrow('ambiguous')
+  }
+  expect(runtime.store.tickets.list()).toHaveLength(1)
+})
+
 it.each(['running', 'ready'])('Shiori links development to a %s investigation without upgrading or reawakening it', async state => {
   const repo = await startShiori()
   const source = feishu('1', '@bot 为什么重复掉线？')

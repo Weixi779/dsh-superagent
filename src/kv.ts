@@ -21,7 +21,7 @@ export function family<V, A extends unknown[] = [string]>(prefix: string, format
 
 export const KV = {
   /** Cumulative request counts and the next eligible grant probe, never credential or message data. */
-  shiori: { grant: record<GrantState>('shiori-grant-state') },
+  shiori: { lastNumber: record<number>('shiori-last-number'), grant: record<GrantState>('shiori-grant-state') },
   /** Store: current database schema version. */
   store: { schema: record<number>('schema') },
   /** Settings: current revision, per-block revision, and saved settings snapshots (including the current one). */

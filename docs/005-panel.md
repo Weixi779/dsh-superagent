@@ -2,6 +2,8 @@
 
 Open **Superagent** in the DeepSeek Harness Web sidebar to supervise the agent. The panel prioritizes work that needs a person, then system health and history. This document builds on [000 Philosophy](000-philosophy.md) through [004 Prompts](004-prompts.md).
 
+In a personal Shiori installation, search for a ticket by number, for example `SH-0027` or `sh-27`. Its detail page links to the previous and subsequent tickets and lists sent replies, newest first. The original internal ID and worker Session stay stable.
+
 ## Three questions
 
 Opening the panel answers three questions, in this order:

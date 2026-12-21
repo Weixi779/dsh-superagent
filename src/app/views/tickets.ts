@@ -55,8 +55,9 @@ export function executorLoad(store: Store, running: number): ExecutorLoad {
 }
 export function ticketDetail(host: ViewHost, id: string) {
   const { store } = host
-  const ticket = store.tickets.get(id)
+  const ticket = store.tickets.get(id) ?? store.tickets.byNumber(id)
   if (!ticket) return undefined
+  id = ticket.id
   const view = snapshot(host)
   const { stage } = ticketStage(ticket)
   const decision = store.decisions.get(ticket.decisionId)
@@ -71,7 +72,14 @@ export function ticketDetail(host: ViewHost, id: string) {
   }
   // Pass `human = false` for bot-originated mandates so the Source kind still labels the actor as a bot if removed from the policy list.
   const human = ticket.mandate.basis.via !== 'bot'
-  return { ...ticketLine(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
+  const parentNumber = ticket.parentTicketId ? store.tickets.get(ticket.parentTicketId)?.ticketNumber : undefined
+  const replies = ticket.ticketNumber ? store.receipts.replies(id).map(r => ({
+    id: r.id, source: r.channel.source, text: r.text, ...r.footer ? { footer: r.footer } : {},
+  })) : []
+  const children = ticket.ticketNumber ? store.tickets.list().filter(t => t.parentTicketId === id)
+    .map(t => ({ id: t.id, ticketNumber: t.ticketNumber, title: t.title })) : []
+  return { ...ticketLine(view, ticket), ...parentNumber ? { parentNumber } : {}, ...children.length ? { children } : {},
+    ...replies.length ? { replies } : {}, mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
     basis: basisFacts(ticket.mandate.basis, view.rule), paused: store.settings().paused,
     channels: ticket.channels.map(channel => channelLink(view, channel)),
     decision: decision ? decisionView(view, decision) : undefined,

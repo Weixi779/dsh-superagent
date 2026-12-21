@@ -8,6 +8,7 @@ import { KV, type Family, type Key } from '../kv.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
 import { Versions } from './versions.ts'
+import { normalizedNumber, ticketNumber } from './ticket-number.ts'
 import { storeReads } from './store-read.ts'
 
 /** A Trigger's position on its thread timeline, ordered by timestamp and then `id` as tie-breaker. */
@@ -230,9 +231,41 @@ export class Store implements Repositories {
       if (JSON.stringify(meta) !== JSON.stringify(thread.meta)) this.threads.save({ ...thread, meta })
     }),
   }
+  private numbered = false
+  /** One installation-local sequence, under the same SQLite transaction as the accepted ticket. */
+  enableTicketNumbers(): void {
+    this.atomic(() => {
+      this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS shiori_number ON ticket(json_extract(value, '$.ticketNumber'))")
+      this.db.exec("CREATE INDEX IF NOT EXISTS shiori_outbox_ticket ON outbox(json_extract(value, '$.ticketId'))")
+      const highest = this.db.prepare("SELECT MAX(CAST(substr(value ->> '$.ticketNumber', 4) AS INTEGER)) AS n FROM ticket").get()
+      let last = Math.max(this.get(KV.shiori.lastNumber) ?? 0, Number(highest?.n ?? 0))
+      const missing = this.db.prepare("SELECT id FROM ticket WHERE value ->> '$.ticketNumber' IS NULL ORDER BY value ->> '$.createdAt', rowid").all()
+      const assign = this.db.prepare("UPDATE ticket SET value = json_set(value, '$.ticketNumber', ?) WHERE id = ?")
+      for (const row of missing) assign.run(ticketNumber(++last), String(row.id))
+      if (this.get(KV.shiori.lastNumber) !== last) this.set(KV.shiori.lastNumber, last)
+    })
+    this.numbered = true
+  }
+  private saveTicket(ticket: Ticket): void {
+    const write = (value: Ticket) => { this.db.prepare('INSERT INTO ticket VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value')
+      .run(value.id, JSON.stringify(value)) }
+    if (!this.numbered) return write(ticket)
+    this.atomic(() => {
+      const existing = this.db.prepare("SELECT value ->> '$.ticketNumber' AS n FROM ticket WHERE id = ?").get(ticket.id)
+      if (existing?.n) return write({ ...ticket, ticketNumber: String(existing.n) })
+      const next = (this.get(KV.shiori.lastNumber) ?? 0) + 1
+      this.set(KV.shiori.lastNumber, next)
+      write({ ...ticket, ticketNumber: ticketNumber(next) })
+    })
+  }
   readonly tickets = {
+    byNumber: (value: string): Ticket | undefined => {
+      const number = normalizedNumber(value)
+      return !number || !this.numbered ? undefined
+        : this.values<Ticket>("SELECT value FROM ticket WHERE json_extract(value, '$.ticketNumber') = ?", number)[0]
+    },
     get: (id: string): Ticket | undefined => { const row = this.db.prepare('SELECT value FROM ticket WHERE id=?').get(id); return row ? JSON.parse(String(row.value)) as Ticket : undefined },
-    save: (ticket: Ticket): void => { this.db.prepare('INSERT INTO ticket VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(ticket.id, JSON.stringify(ticket)) },
+    save: (ticket: Ticket): void => this.saveTicket(ticket),
     /** Newest first. */
     list: (): Ticket[] => this.values('SELECT value FROM ticket ORDER BY rowid DESC'),
     /** Newest first. */
@@ -252,6 +285,9 @@ export class Store implements Repositories {
   replyStatus(id: string): ReplyStatus | undefined { return this.receipts.get(id)?.status }
   /** Outbox message receipts for channel delivery; only `Outbox` writes to `receipts`. */
   readonly receipts = {
+    /** Actual sent replies only. A group acknowledgement may just be an emoji. */
+    replies: (id: string): Receipt[] => this.values(
+      "SELECT value FROM outbox WHERE json_extract(value, '$.ticketId') = ? AND value ->> '$.status' = 'sent' AND value ->> '$.kind' = 'reply' ORDER BY rowid DESC", id),
     get: (id: string): Receipt | undefined => this.values<Receipt>('SELECT value FROM outbox WHERE id = ?', id)[0],
     /** Pending message receipts, oldest first. */
     waiting: (): Receipt[] => this.values("SELECT value FROM outbox WHERE value ->> '$.status' = 'pending' ORDER BY rowid"),
@@ -277,7 +313,7 @@ export class Store implements Repositories {
       const updated = this.db.prepare("UPDATE outbox SET value = json_patch(value, ?) WHERE id = ? AND value ->> '$.status' = 'pending'")
         .run(JSON.stringify(settled), id)
       if (!Number(updated.changes)) this.db.prepare('INSERT OR IGNORE INTO outbox (id, value) VALUES (?, ?)')
-        .run(id, JSON.stringify({ id, channel, text, kind, ...ticketId ? { ticketId } : {}, ...settled }))
+        .run(id, JSON.stringify({ id, channel, text, kind, ...message.footer ? { footer: message.footer } : {}, ...ticketId ? { ticketId } : {}, ...settled }))
     },
     /**
      * Withdraws a pending message that has not yet been sent.

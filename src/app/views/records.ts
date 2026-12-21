@@ -119,7 +119,7 @@ export function ticketSummary(ticket: Ticket) {
   const stage = ticketStage(ticket)
   const note = ticketNote(ticket, stage)
   const state = liveTicket(ticket) ? 'open' as const : 'ended' as const
-  return { id: ticket.id, title: ticket.title, ...ticket.taskType ? { taskType: ticket.taskType } : {},
+  return { id: ticket.id, ...ticket.ticketNumber ? { ticketNumber: ticket.ticketNumber } : {}, title: ticket.title, ...ticket.taskType ? { taskType: ticket.taskType } : {},
     ...ticket.parentTicketId ? { parentTicketId: ticket.parentTicketId } : {}, state, ...stage, ...note ? { note } : {},
     actions: { retry: canRetry(ticket), stop: liveTicket(ticket) }, strength: ticket.mandate.strength, ended: ticket.ended,
     attention: ticket.attention && { ...ticket.attention, question: markdown(ticket.attention.question) },

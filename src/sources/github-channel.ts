@@ -36,7 +36,7 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
       && (rootId === undefined || comment.in_reply_to_id === rootId) && (comment.body ?? '').includes(marker)
     if ((await commands.pages(CommentSchema, path)).some(mine)) return 'sent'
     const target = rootId === undefined ? path : `${path}/${rootId}/replies`
-    await commands.api(z.unknown(), target, '--method', 'POST', '-f', `body=${message.text}\n\n${marker}`)
+    await commands.api(z.unknown(), target, '--method', 'POST', '-f', `body=${message.text}${message.footer ? '\n\n' + message.footer : ''}\n\n${marker}`)
     return 'sent'
   } catch (error) {
     if (gone(error)) return 'gone'

@@ -118,7 +118,7 @@ const setupState = (runtime: HttpHost): SetupState => ({ deployment: runtime.con
 export type StateView = ReturnType<typeof stateView>
 /** Builds a ticket's detail view; `environment` is empty while waiting for setup because it requires the resolved deployment. */
 function ticketPage(runtime: HttpHost, id: string) {
-  const detail = ticketDetail(views(runtime), id), ticket = runtime.store.tickets.get(id)
+  const detail = ticketDetail(views(runtime), id), ticket = detail && runtime.store.tickets.get(detail.id)
   if (!detail || !ticket) throw new RouteError(404, 'Ticket not found')
   return { ...detail, environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
 }

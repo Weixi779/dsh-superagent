@@ -336,6 +336,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/shiori-setup.ts` | Optional setup after the Feishu source has registered, preserving the deployment's pause and GitHub settings |
 | `src/app/grant-route.ts` | Personal grant routing, cooldowns and subscription fallback |
 | `src/infra/grant.ts` | Private OpenAI Responses adapter and credential boundary |
+| `src/app/ticket-number.ts` | Stable Shiori references, continuation scope and delivery labels |
 | `src/app/role-models.ts` | Lists DSH provider models and applies Eval and Executor routes to new and resumed Sessions |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |

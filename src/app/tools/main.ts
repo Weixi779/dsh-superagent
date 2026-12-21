@@ -2,10 +2,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import { TASK_TYPES, threadKey, UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
+import { TASK_TYPES, UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
+import { referenceAccess, references } from '../ticket-number.ts'
 import { ticketCard } from '../cards.ts'
 import { PromptConfigSchema, savePrompts, type Prompts } from '../prompts.ts'
 import { readResource, type MainResourceHost, type ResourceHost } from '../resources.ts'
@@ -50,7 +51,7 @@ const RouteItemSchema = z.object({
   trigger_id: z.string().describe('The candidate card\'s trigger_id; deciding it decides its batch.'),
   ticket_id: z.string().nullish().describe('attach and stop: the ticket.'),
   task_type: z.enum(TASK_TYPES).nullish().describe('Accept or attach: choose the requested outcome. Keep diagnosis, explanation and review read-only.'),
-  parent_ticket_id: z.string().nullish().describe('Accept: prior ticket on this thread for a related new task. Evidence only.'),
+  parent_ticket_id: z.string().nullish().describe('Accept: prior ticket on this thread or an explicit SH number from ticket_references. Evidence only.'),
   development_request: z.string().nullish().describe('Development: quote the owner’s current implementation request verbatim, including delivery limits.'),
   title: z.string().nullish().describe('accept: a short label of at most 200 characters describing the original request; no added requirements or implementation advice.'),
   worktree_name: z.string().nullish().describe(`accept: ${WorktreeNameSchema.description ?? ''}`),
@@ -87,19 +88,48 @@ function invalid(item: RouteItem): string | undefined {
   }
   return undefined
 }
-/** Check the new Trigger, never an older report, before attaching it or carrying evidence into a new Ticket. */
+const canonical = (host: MainToolsHost, id: string): string =>
+  host.workflows ? host.store.tickets.byNumber(id)?.id ?? id : id
+
+/** Resolve the routing item's references before checking its authority from the new Trigger. */
 function workflowProblem(host: MainToolsHost, item: RouteItem): string | undefined {
-  if (item.kind !== 'accept' && item.kind !== 'attach') return
+  if (item.kind === 'ignore') return
+  if (item.ticket_id) item.ticket_id = canonical(host, item.ticket_id)
+  if (item.parent_ticket_id) item.parent_ticket_id = canonical(host, item.parent_ticket_id)
+  const trigger = host.store.triggers.get(item.trigger_id)
   const type = item.task_type
+  if (host.workflows && trigger && trigger.source === 'feishu') {
+    const numbers = references(trigger.text)
+    if (numbers.length) {
+      const intent = trigger.text.replace(/@[^\s，,。！？!?:：]+/gu, '').replace(/SH-\d+/gi, '')
+      if (!/[\p{L}\p{N}]/u.test(intent) && (item.kind === 'stop' || type !== 'question')) {
+        return 'A number alone requests a read-only lookup. Quote an explicit instruction for other tasks.'
+      }
+      const target = numbers.length === 1 && host.store.tickets.byNumber(numbers[0]!)
+      const access = target && referenceAccess(host.store.triggers.get(target.origin.triggerId), trigger, target)
+      if (!target || !access) {
+        if (item.kind === 'accept' && type === 'question' && !item.parent_ticket_id) return
+        return 'Unavailable or ambiguous reference. Ask for one accessible ticket number in a new read-only question.'
+      }
+      if (item.kind === 'accept') {
+        if (item.parent_ticket_id && item.parent_ticket_id !== target.id) return 'Use the referenced ticket as parent.'
+        item.parent_ticket_id = target.id
+      } else {
+        if (item.ticket_id !== target.id) return 'Use the referenced ticket.'
+        if (access !== 'thread') return 'Different conversation. Accept a new related ticket here. Never resume or stop the original.'
+      }
+    }
+  }
+  if (item.kind === 'stop') return
   if (!type && !host.workflows && !item.parent_ticket_id) return
   if (!type) return 'Choose task_type for this request.'
-  const trigger = host.store.triggers.get(item.trigger_id)
   if (!trigger?.human) return 'A workflow needs a human request.'
   if (type === 'development') {
     const quote = item.development_request?.trim()
     const withoutMention = (text: string) => text.trim().replace(/^(?:@[^\s，,。！？!?:：]+[\s，,。！？!?:：]*)+/u, '')
     const substantive = withoutMention(quote ?? '')
-    if (!quote || !/[\p{L}\p{N}]/u.test(substantive) || !trigger.text.includes(quote) || !withoutMention(trigger.text).includes(substantive)) {
+    const instruction = substantive.replace(/SH-\d+/gi, '').replace(/@\S+/g, '')
+    if (!quote || !/[\p{L}\p{N}]/u.test(instruction) || !trigger.text.includes(quote) || !withoutMention(trigger.text).includes(substantive)) {
       return 'Quote the explicit change request from this message in development_request. A bare mention grants no development access.'
     }
   }
@@ -111,9 +141,11 @@ function workflowProblem(host: MainToolsHost, item: RouteItem): string | undefin
   if (attach && parent.taskType !== type) return 'A different workflow needs accept with parent_ticket_id. Never change the original ticket’s permissions.'
   const actor = parent.mandate.actor
   if (actor.source !== trigger.actor.source || actor.id !== trigger.actor.id) return 'The requester must own the related ticket.'
-  if (!attach) {
-    const origin = host.store.triggers.get(parent.origin.triggerId)
-    if (!origin || threadKey(origin.threads[0]!) !== threadKey(trigger.threads[0]!)) return 'The parent must originate in this conversation.'
+  if (!attach || (host.workflows && trigger.source === 'feishu')) {
+    const access = referenceAccess(host.store.triggers.get(parent.origin.triggerId), trigger, parent)
+    if (!access || (access !== 'thread' && (attach || !host.workflows))) {
+      return 'A different conversation needs accept and an explicit SH number in the request.'
+    }
   }
 }
 type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | undefined; triggerIds?: readonly string[] }
@@ -199,15 +231,16 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       name: 'orchestrator_ticket_retry',
       description: 'Start a new assignment on an explicit human request to retry a ticket whose worker reported failed or blocked, or whose input was not delivered; the stalled one ends.',
       schema: z.object({ ticket_id: z.string() }).strict(),
-      execute: async args => routed(host, { reason: 'Started a new assignment', ticketId: host.engine.retryTicket(args.ticket_id).id }),
+      execute: async args => routed(host, { reason: 'Started a new assignment', ticketId: host.engine.retryTicket(canonical(host, args.ticket_id)).id }),
     }),
     tool({
       name: 'orchestrator_ticket_request_status',
       description: 'Ask the worker of an idle ticket, one whose turn ended without a report, for a status report; for other tickets it sends nothing and returns the card.',
       schema: z.object({ ticket_id: z.string() }).strict(),
       execute: async args => {
-        const reason = host.engine.requestStatus(args.ticket_id) ? 'Asked the worker for a status report' : 'The worker is not waiting; nothing was sent'
-        return routed(host, { reason, ticketId: args.ticket_id })
+        const ticketId = canonical(host, args.ticket_id)
+        const reason = host.engine.requestStatus(ticketId) ? 'Asked the worker for a status report' : 'The worker is not waiting; nothing was sent'
+        return routed(host, { reason, ticketId })
       },
     }),
     tool({
@@ -218,8 +251,9 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         text: z.string().trim().min(1).refine(text => wordCount(text) <= IM_WORDS, `At most ${IM_WORDS} words`),
       }).strict(),
       execute: async args => {
-        host.engine.note(args.ticket_id, args.text)
-        return routed(host, { reason: 'Noted for the worker', ticketId: args.ticket_id })
+        const ticketId = canonical(host, args.ticket_id)
+        host.engine.note(ticketId, args.text)
+        return routed(host, { reason: 'Noted for the worker', ticketId })
       },
     }),
     tool({
@@ -269,7 +303,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       }).strict(),
       execute: async args => {
         const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
-          ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
+          ...(args.ticket_id ? { ticketId: canonical(host, args.ticket_id) } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
         await host.sendReplies()
         return { status: host.store.replyStatus(reply.id) ?? reply.status }
       },

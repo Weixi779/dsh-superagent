@@ -78,7 +78,7 @@ function SearchResults({ result, query, onClose }: { result: SearchView; query: 
       <Button variant="ghost" size="sm" icon={<Icon name="close" size={14} />} aria-label={t('close')} onClick={onClose} />
     </div>
     {!empty && <ul className="dt-list">
-      {result.tickets.map(ticket => <Result key={ticket.id} name={<Highlight text={ticket.title} query={query} />}
+      {result.tickets.map(ticket => <Result key={ticket.id} name={<Highlight text={ticket.ticketNumber ? ticket.ticketNumber + ' · ' + ticket.title : ticket.title} query={query} />}
         open={go({ page: 'execution', id: ticket.id })}>
         <span>{t('term.ticket')}</span><span>{ticket.stage === 'ended' ? t('ticket.ended') : ticketMark(t, ticket).label}</span>
       </Result>)}
