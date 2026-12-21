@@ -119,9 +119,10 @@ it('removes every spelling of a directory from PATH and keeps the other entries'
 })
 
 /** Minimal SubprocessRuntime backed by child_process.spawn with an isolated global git config. */
-const subprocess = (config: string): SubprocessRuntime => ({
-  spawn: ({ argv, cwd }: { argv: readonly string[]; cwd: string }) => {
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: gitEnv({ GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' }) })
+const subprocess = (config: string, ambient: Record<string, string> = {}): SubprocessRuntime => ({
+  spawn: ({ argv, cwd, env }: { argv: readonly string[]; cwd: string; env?: Record<string, string> }) => {
+    const parent = workerEnv(gitEnv({ GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', ...ambient }))
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...parent, ...env } })
     const output = { stdout: '', stderr: '' }
     child.stdout.on('data', chunk => { output.stdout += String(chunk) })
     child.stderr.on('data', chunk => { output.stderr += String(chunk) })
@@ -136,6 +137,13 @@ describe('ticket directory check', () => {
   const git = (...args: string[]) => exec('git', args, { cwd: dir, env: env() })
   const check = (directory: string) => verifyDirectory(join(dir, directory), subprocess(join(dir, 'global')), signal)
   beforeEach(() => { writeFileSync(join(dir, 'global'), '[credential]\n\thelper = global-helper\n') })
+  it('prepares and verifies a ticket after DSH strips inherited GIT_CONFIG_KEY_n entries', async () => {
+    const runtime = subprocess(join(dir, 'global'), { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.abbrev', GIT_CONFIG_VALUE_0: '12' })
+    const repo = join(dir, 'ticket')
+    await runAsWorker(runtime, ['sh', '-c', 'git init -q "$DSH_SUPERAGENT_DIR"'], dir, signal, { DSH_SUPERAGENT_DIR: repo })
+    expect(readdirSync(repo)).toContain('.git')
+    await expect(verifyDirectory(repo, runtime, signal)).resolves.toBeUndefined()
+  })
   it('passes a directory whose repository adds no credentials, and one outside any repository', async () => {
     await git('init', '-q', 'repo')
     await expect(check('repo')).resolves.toBeUndefined()
