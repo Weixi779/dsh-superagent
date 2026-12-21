@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
+import SuperagentBash from '../src/infra/bash.ts'
 import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
   from '../src/infra/environment.ts'
 import { CliError } from '../src/infra/commands.ts'
@@ -72,6 +74,23 @@ describe('worker shims', () => {
 })
 
 describe('agent git configuration', () => {
+  it('resets Git in the preset shell without changing the command, sandbox, or host environment', async () => {
+    const ctx = new Context()
+    const policy = { mode: 'workspace-write', root: dir }
+    ctx.reflect.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: () => policy })
+    ctx.reflect.provide('sandbox', {})
+    ctx.reflect.provide('subprocess', {})
+    const original = process.env.GIT_CONFIG_COUNT
+    const plugin = await ctx.plugin(SuperagentBash, { timeoutMs: 5000, maxTimeoutMs: 5000 })
+    try {
+      const command = 'git rev-parse --is-inside-work-tree'
+      const spec = ctx.shell.resolve({ command, workdir: dir, env: { LANG: 'C' }, dshEnv: { DSH_SESSION_ID: 'worker-test' } })
+      expect(spec).toMatchObject({ command, workdir: dir, timeoutMs: 5000, sandboxPolicy: policy,
+        env: { LANG: 'C', GIT_CONFIG_COUNT: '0' }, dshEnv: { DSH_SESSION_ID: 'worker-test' } })
+      expect(ctx.shell.resolve({ command }).env).toEqual({ GIT_CONFIG_COUNT: '0' })
+      expect(process.env.GIT_CONFIG_COUNT).toBe(original)
+    } finally { await plugin.dispose() }
+  })
   it('ignores the operator\'s global and system git configuration, also after DSH drops credential-shaped variables', async () => {
     const home = join(dir, 'home'); mkdirSync(home)
     // Operator configuration that rewrites HTTPS to SSH, enables commit signing, and sets a credential helper.
