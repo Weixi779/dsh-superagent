@@ -231,6 +231,70 @@ async function workflowTicket(trigger: Trigger, type: string, extra = {}) {
   return runtime.store.tickets.get((routed.ticket as { ticket_id: string }).ticket_id)!
 }
 
+it('Shiori delivers an approved Feishu investigation verbatim, keeping private evidence out of the message', async () => {
+  await startShiori()
+  const trigger = feishu('1', '@bot 为什么只有某一端出现？')
+  await receive(trigger)
+  const ticket = await workflowTicket(trigger, 'investigation')
+  const worker = 'worker-' + ticket.id
+  const summary = 'PRIVATE_LOG '.repeat(95) + 'evidence after preview'
+  const public_reply = 'A qualified observation. '.repeat(65) + 'Next experiment.'
+  const send = (args: Record<string, unknown>) => runTool(runtime.masterId, 'orchestrator_reply',
+    { ticket_id: ticket.id, purpose: 'result', ...args })
+  await expect(runTool(worker, 'orchestrator_report', { state: 'progress', summary, public_reply })).rejects.toThrow('final')
+  await runTool(worker, 'orchestrator_report', { state: 'ready', summary, public_reply })
+  const relay = relays(runtime.masterId).find(item => item.public_reply === public_reply)!
+  expect(relay).toMatchObject({ draft_id: expect.any(String), public_reply, chars: summary.length, read: 'ticket/' + ticket.id + '/result' })
+  expect(relay.summary).toBe(summary.slice(0, 600))
+  expect(JSON.stringify(await runTool(runtime.masterId, 'orchestrator_read', { resource: relay.read }))).toContain('evidence after preview')
+  expect(runtime.store.receipts.replies(ticket.id)).toHaveLength(0)
+  await expect(send({ reviewed_draft: 'mismatch' })).rejects.toThrow('Stale')
+  await expect(send({ reviewed_draft: relay.draft_id, text: 'other' })).rejects.toThrow('Use only')
+  await expect(send({ reviewed_draft: relay.draft_id, purpose: 'answer', trigger_id: trigger.id })).rejects.toThrow('Use only')
+  await expect(send({})).rejects.toThrow('Provide text')
+  await startShiori()
+  await send({ reviewed_draft: relay.draft_id })
+  await send({ reviewed_draft: relay.draft_id })
+  const sent = vi.mocked(Commands.prototype.lark).mock.calls.map(([args]) => args)
+    .filter(args => args.includes('--markdown') && args.some(v => v.includes('Next experiment.')))
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain(public_reply + '\n\nSH-0001 · 排障 · 已完成')
+  expect(JSON.stringify(sent)).not.toContain('PRIVATE_LOG')
+  const next = feishu('2', '@bot 继续查', { root_id: 'om_1' })
+  await receive(next)
+  await route({ kind: 'attach', trigger_id: next.id, task_type: 'investigation', ticket_id: ticket.id })
+  await expect(send({ reviewed_draft: relay.draft_id })).rejects.toThrow('Stale')
+})
+
+it.each([true, false])('Shiori delivers the reviewed text with or without a proposed diagnosis (draft=%s)', async proposed => {
+  await startShiori()
+  const trigger = feishu('1', '@bot 排查一下')
+  await receive(trigger)
+  const ticket = await workflowTicket(trigger, 'investigation')
+  const worker = 'worker-' + ticket.id
+  const text = 'Observation and alternative. '.repeat(60).trim()
+  await runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'Private technical report',
+    ...proposed ? { public_reply: 'Unverified draft' } : {} })
+  await runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text })
+  expect(runtime.store.receipts.replies(ticket.id)).toMatchObject([{ text, investigationResult: true }])
+  const calls = vi.mocked(Commands.prototype.lark).mock.calls.map(([args]) => args)
+  expect(calls.some(args => args.includes(text + '\n\nSH-0001 · 排障 · 已完成'))).toBe(true)
+  expect(JSON.stringify(calls)).not.toContain('Unverified draft')
+})
+
+it.each(['review', 'question', 'development'])('Shiori keeps %s scoped to a short delivery without an investigation draft', async task => {
+  await startShiori()
+  const trigger = feishu('1', '@bot 修改并验证')
+  await receive(trigger)
+  const ticket = await workflowTicket(trigger, task, task === 'development' ? { development_request: trigger.text } : {})
+  const worker = 'worker-' + ticket.id
+  await expect(runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'Ready', public_reply: 'Proposal' })).rejects.toThrow()
+  await runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'Ready' })
+  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result',
+    text: 'word '.repeat(105) })).rejects.toThrow('maximum is 100')
+  expect(runtime.store.receipts.replies(ticket.id)).toHaveLength(0)
+})
+
 it('Shiori backfills in creation order, keeps numbers across restarts and rolls back failed writes', async () => {
   const { ticket } = await acceptedTicket()
   const store = runtime.store

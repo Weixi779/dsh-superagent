@@ -348,6 +348,7 @@ interface Assignment {
   report?: {
     state: ReportState;
     summary: string;
+    publicReply?: string;
     at: string;
   };
   /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
@@ -635,6 +636,8 @@ interface Executor {
 interface OutboundMessage {
   id: string;
   footer?: string;
+  purpose?: 'result' | 'answer' | 'attention';
+  investigationResult?: true;
   channel: ChannelRef;
   text: string;
   kind: 'acknowledgement' | 'reply' | 'notice';

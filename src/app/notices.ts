@@ -1,6 +1,6 @@
 /** Formats background notices and steering relays delivered to the main Session via the effect queue. */
 import { randomUUID } from 'node:crypto'
-import { followupOwners, key, liveTicket, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
+import { followupOwners, key, latestAssignment, liveTicket, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
 import { triggerMessage } from '../executor/dsh.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { repliedTo } from './links.ts'
@@ -104,12 +104,21 @@ export function followupRelay(message: { trigger_id: string },
   return { id: `followup:${message.trigger_id}`, text: JSON.stringify({ kind: 'follow_up', ...message, delivered_to: tickets,
     note: FOLLOWUP_NOTE }) }
 }
+/** Bind an approval to one immutable proposal, even when the same ticket resumes. */
+export function investigationDraft(ticket: Ticket) {
+  const assignment = latestAssignment(ticket)
+  const report = assignment?.report
+  if (!assignment || !ticket.ticketNumber || ticket.taskType !== 'investigation' || ticket.channels[0]?.source !== 'feishu'
+    || report?.state !== 'ready' || !report.publicReply) return
+  return { public_reply: report.publicReply, draft_id: key('draft', ticket.id, assignment.id, report.at, report.publicReply) }
+}
 /** Formats a worker report relay for the main Session (truncating summaries over 600 characters behind `ticket/<id>/result`); `replyTo` names the human question trigger it answers. */
 export function resultRelay(ticket: Ticket, state: string, text: string, replyTo?: string): Relay {
-  const id = key('worker-result', ticket.id, ticket.updatedAt, text)
+  const draft = state === 'ready' && !replyTo ? investigationDraft(ticket) : undefined
+  const id = key('worker-result', ticket.id, ticket.updatedAt, text, ...draft ? [draft.draft_id] : [])
   const summary = text.length > 600 ? { summary: text.slice(0, 600), chars: text.length } : { summary: text }
   const report = { kind: 'worker_report', ticket: brief(ticket), trigger_id: ticket.origin.triggerId, state, ...replyTo ? { answer_to: replyTo } : {},
-    ...summary, read: `ticket/${ticket.id}/result` }
+    ...summary, ...draft, read: `ticket/${ticket.id}/result` }
   return { id: `report:${id}`, text: JSON.stringify(report) }
 }
 /**

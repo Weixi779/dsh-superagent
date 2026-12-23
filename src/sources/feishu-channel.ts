@@ -38,7 +38,8 @@ export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message:
   if (!messageId) throw new Error('Missing Feishu reply target')
   if (message.kind === 'acknowledgement' && message.channel.address.direct !== 'true'
     && host.commands.deployment?.shiori && await acknowledgeMention(host.commands, messageId)) return 'sent'
-  const text = checkedImText(message.text) + (message.footer ? '\n\n' + message.footer : '')
+  const body = message.kind === 'reply' && message.purpose === 'result' && message.investigationResult ? message.text : checkedImText(message.text)
+  const text = body + (message.footer ? '\n\n' + message.footer : '')
   const reply = ['im', '+messages-reply', '--message-id', messageId, '--markdown', text, '--reply-in-thread', '--idempotency-key', message.id]
   try { await host.commands.lark(reply) }
   catch (error) {

@@ -27,14 +27,16 @@ export class Outbox implements OutboxPort {
   }
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
-    // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
     const { store, effects } = this.host
     store.atomic(() => {
       const ticket = message.ticketId ? this.host.ticket?.(message.ticketId) : undefined
       const parent = ticket?.parentTicketId ? this.host.ticket?.(ticket.parentTicketId) : undefined
       const footer = ticket && ticketFooter(ticket, parent)
-      if (store.receipts.add(footer ? { ...message, footer } : message)) effects.enqueue('reply', message.id, {})
+      const investigation = message.channel.source === 'feishu' && message.kind === 'reply' && message.purpose === 'result'
+        && ticket?.ticketNumber && ticket.taskType === 'investigation'
+      if (message.kind === 'reply' && message.channel.source === 'feishu' && !investigation) checkedImText(message.text)
+      const receipt = { ...message, ...footer ? { footer } : {}, ...investigation ? { investigationResult: true as const } : {} }
+      if (store.receipts.add(receipt)) effects.enqueue('reply', message.id, {})
     })
   }
   status(id: string): ReplyStatus | undefined { return this.host.store.receipts.get(id)?.status }

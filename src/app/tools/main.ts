@@ -6,6 +6,7 @@ import { TASK_TYPES, UserError, followupOwners, key, reasonText, type Decision, 
   from '../../core/index.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
+import { investigationDraft } from '../notices.ts'
 import { referenceAccess, references } from '../ticket-number.ts'
 import { ticketCard } from '../cards.ts'
 import { PromptConfigSchema, savePrompts, type Prompts } from '../prompts.ts'
@@ -293,16 +294,28 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_reply',
-      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. IM limit: ${IM_WORDS} words.`,
+      description: `Send an answer to a human question, a ready result, or attention requiring human action, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message. IM limit: ${IM_WORDS} words except Shiori investigation results. For a reviewed Feishu investigation result use reviewed_draft with ticket_id instead of text to send the exact proposal. Otherwise provide text.`,
       schema: z.object({
         trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
         ticket_id: z.string().optional(),
         purpose: z.enum(['answer', 'result', 'attention']),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
-        text: z.string().min(1).max(20000),
+        text: z.string().trim().min(1).max(20000).nullish(),
+        reviewed_draft: z.string().min(1).nullish().describe('The exact draft_id from the reviewed worker_report, only for purpose=result.'),
       }).strict(),
       execute: async args => {
-        const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
+        let text = args.text
+        if (args.reviewed_draft) {
+          if (text || args.purpose !== 'result' || !args.ticket_id || args.trigger_id || !host.workflows) {
+            throw new Error('Use only ticket_id, purpose=result and reviewed_draft to approve a proposal.')
+          }
+          const ticket = host.store.tickets.get(canonical(host, args.ticket_id))
+          const draft = ticket && investigationDraft(ticket)
+          if (!draft || draft.draft_id !== args.reviewed_draft) throw new Error('Stale or unknown draft. Review the latest report.')
+          text = draft.public_reply
+        }
+        if (!text) throw new Error('Provide text or a reviewed draft.')
+        const reply = host.engine.reply({ purpose: args.purpose, text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
           ...(args.ticket_id ? { ticketId: canonical(host, args.ticket_id) } : {}), ...(args.human_action ? { question: args.human_action } : {}) })
         await host.sendReplies()
         return { status: host.store.replyStatus(reply.id) ?? reply.status }

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { z } from 'zod'
 import { expect, it, vi } from 'vitest'
 import { inspectTool } from '../src/app/tools/inspect.ts'
 import { Commands } from '../src/infra/commands.ts'
@@ -28,6 +29,9 @@ it('reads Git evidence from configured snapshots without changing the checkout o
     const tool = inspectTool(new Commands(() => deployment, {}, signal))
     const run = async (op: string, fields = {}) =>
       (await tool.execute(tool.schema.parse({ op, repo: basename(cwd), ...fields }), signal) as { text: string }).text
+    // The Responses schema parser rejects the JS NUL escape as a backreference.
+    expect(JSON.stringify(z.toJSONSchema(tool.schema))).not.toContain('\\\\0')
+    for (const query of ['bad\0query', 'bad\nquery']) await expect(run('grep', { query })).rejects.toThrow()
     expect(await run('log', { query: 'startup' })).toContain('Fix startup')
     expect(await run('refs', { query: 'v1' })).toContain('v1')
     expect(await run('contains', { rev: 'HEAD' })).not.toContain('v1')

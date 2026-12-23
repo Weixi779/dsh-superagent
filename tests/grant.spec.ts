@@ -110,6 +110,18 @@ describe('API credential boundary', () => {
       expect(await res.json()).toEqual({ error: { code } })
       expect(failure).toHaveBeenCalledWith(expected)
     })
+  it('keeps optional Shiori arguments optional without changing required fields or unrelated tools', async () => {
+    const send = vi.fn<typeof fetch>(async () => new Response('ok'))
+    const call = grantFetch(key, vi.fn(), send)
+    const optional = { type: 'function', name: 'orchestrator_git', strict: true, parameters: {
+      type: 'object', properties: { op: { type: 'string' }, path: { type: 'string' } }, required: ['op'] } }
+    const required = { ...optional, parameters: { ...optional.parameters, required: ['op', 'path'] } }
+    const other = { ...optional, name: 'other' }
+    const tools = [optional, required, other, { type: 'file_search' }]
+    await call(url, { method: 'POST', body: JSON.stringify({ model: GRANT_MODEL, stream: true, tools }) })
+    const sent = JSON.parse(String(send.mock.calls[0]![1]?.body))
+    expect(sent.tools).toEqual([{ ...optional, strict: false }, required, other, { type: 'file_search' }])
+  })
   it('limits the destination, excludes ambient organization headers and turns off server-side storage', async () => {
     const send = vi.fn<typeof fetch>(async () => new Response('ok'))
     const call = grantFetch(key, vi.fn(), send)

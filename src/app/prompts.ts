@@ -99,11 +99,32 @@ export function policySection(settings: Settings, config: PromptConfig = default
   const part = rules.length ? 'runtime/policy' : 'runtime/policy/none'
   return { key: part, text: fill(builtIn(config, part), { version: policyVersion(settings), mode: settings.eval.mode, rules: rules.join('\n') }) }
 }
+/** Saved team settings may contain the original PR-only IM guidance, folded onto one line.
+ * Remove only the known stock block, leaving custom routing, safety rules and untyped deployments intact. */
+function workflowCommunication(text: string): string {
+  const defaults = teamDefaults.communication
+  const start = defaults.indexOf('IM is a delivery notification')
+  const end = defaults.indexOf('Default to silence while working.')
+  if (start >= 0 && end > start) {
+    const stock = defaults.slice(start, end).trim()
+    text = text.replace(stock, 'Write in the language of the source. Match the answer to the ticket workflow.')
+  }
+  return text.replace('Send completion with a Markdown PR link and the user-visible outcome.',
+    'For a development delivery with a PR, link it and state the user-visible outcome.')
+}
+function workflowReplies(text: string): string {
+  return text.replace('100 words is a hard ceiling, not a writing target.',
+    'Feishu investigation results may use the space required for evidence and practical next steps. Other IM messages have a 100-word limit.')
+    .replace('The transport rejects longer IM messages, including when technical detail is requested.', '')
+    .replace('The orchestrator extracts delivery facts and writes a new notification; it must not forward the report or compress it point by point.',
+      'The orchestrator reviews the audience-facing proposal or writes the answer from verified facts. Keep the internal report private.')
+}
 /**
  * Assemble a role's system prompt sections in order from fixed templates, team sections, the generated execution environment
  * and, last, the main Session's generated Policy section, which nothing follows, and whose change leaves the rest unchanged.
  */
 export function promptParts(config: PromptConfig, role: Role, environment?: string, policy?: { key: string; text: string }, workflow?: Workflow) {
+  if (workflow) config = { ...config, communication: workflowCommunication(config.communication) }
   const readOnly = role === 'worker' && workflow !== 'routing' && readOnlyTask(workflow)
   // A built-in part names the key its text is overridden by, which for the handoff names the role.
   const fixed = (name: string, part = name) => ({ name, kind: 'fixed' as const, key: part, text: builtIn(config, part as PartKey) })
@@ -113,7 +134,7 @@ export function promptParts(config: PromptConfig, role: Role, environment?: stri
     fixed('runtime/shared'), readOnly ? workflowPart('read-only') : fixed(`runtime/${role}`),
     ...TEAM_SECTIONS.filter(name => !readOnly || name === 'communication').map(team),
     ...workflow ? [] : [fixed('runtime/subscriptions')],
-    fixed('runtime/replies'),
+    workflow ? { ...fixed('runtime/replies'), text: workflowReplies(builtIn(config, 'runtime/replies')) } : fixed('runtime/replies'),
     ...readOnly ? [] : [fixed(role === 'orchestrator' ? 'runtime/dispatch' : 'runtime/work')],
     ...role === 'orchestrator' ? [fixed('runtime/admission')] : [],
     ...workflow ? [workflowPart(workflow)] : [],

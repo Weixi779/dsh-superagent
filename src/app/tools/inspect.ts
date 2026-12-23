@@ -13,7 +13,7 @@ const schema = z.object({
   rev: revision.optional().describe('Revision, default HEAD. For log, omit to search all refs.'),
   base: revision.optional().describe('Base revision for diff.'),
   path: path.optional().describe('Literal repository-relative path. For show, read the committed file.'),
-  query: z.string().trim().min(1).max(300).regex(/^[^\0\n]+$/).optional().describe('Literal search in code (grep), commit messages (log) or ref names (refs).'),
+  query: z.string().trim().min(1).max(300).regex(/^[^\x00\n]+$/).optional().describe('Literal search in code (grep), commit messages (log) or ref names (refs).'),
   offset: z.number().int().min(0).optional(),
 }).strict()
 const PAGE = 12000

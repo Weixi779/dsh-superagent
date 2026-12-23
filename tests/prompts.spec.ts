@@ -21,6 +21,23 @@ function withStore(body: (store: Store, dir: string) => void): void {
   try { body(store, dir) } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 }
 
+it('Shiori removes PR-only notification instructions from saved prompts while preserving team safety and generic defaults', () => {
+  const config = defaultPrompts()
+  config.communication += '\nPreserve this deployment rule.'
+  const generic = composePrompt(config, 'orchestrator')
+  expect(generic).toContain('IM is a delivery notification')
+  for (const [role, flow] of [['orchestrator', 'routing'], ['worker', 'investigation']] as const) {
+    const actual = composePrompt(config, role, undefined, undefined, flow)
+    expect(actual).not.toContain('one short sentence containing only')
+    expect(actual).not.toContain('100 words is a hard ceiling')
+    expect(actual).not.toContain('Keep technical evidence in the PR')
+    expect(actual).toContain('Preserve this deployment rule.')
+    expect(actual).toContain('public_reply')
+    expect(actual).toContain(flow === 'routing' ? 'reviewed_draft' : 'A logged event proves only')
+  }
+  expect(composePrompt(config, 'orchestrator')).toBe(generic)
+})
+
 it('saves team sections and skills as versions that survive a restart, with history and rollback', () => {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-config-'))
   let store = new Store(join(dir, 'db'))

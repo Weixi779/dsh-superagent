@@ -34,6 +34,13 @@ export function grantFetch(key: string, refused: (cause: Failure) => void, send:
     headers.set('Authorization', 'Bearer ' + key)
     const body = await request.json() as Record<string, unknown>
     if (body.model !== GRANT_MODEL || body.stream !== true) throw new Error('Unexpected grant model or response type')
+    // Strict generation fills every property, including optional Git path filters and reply alternatives.
+    // Keep these optional on the wire. Sessions.registerTool still validates each invocation with Zod.
+    if (Array.isArray(body.tools)) for (const tool of body.tools) {
+      if (tool?.type !== 'function' || !tool.name?.startsWith('orchestrator_')) continue
+      const parameters = tool.parameters
+      if (Object.keys(parameters?.properties ?? {}).some(name => !parameters.required?.includes(name))) tool.strict = false
+    }
     const result = await send(BASE + '/responses', { method: 'POST', headers, signal: request.signal, redirect: 'error',
       body: JSON.stringify({ ...body, store: false, service_tier: 'default' }) })
     if (!result.ok) {
